@@ -79,10 +79,10 @@ export async function publishDraft(formData: FormData) {
     include: { tasks: true },
   });
   if (!version || version.status !== "DRAFT") {
-    throw new Error("Only a draft can be published.");
+    redirect(backToDesigner(formData, version?.assessmentId, "not-draft"));
   }
   if (version.tasks.length === 0) {
-    throw new Error("Add at least one question before publishing.");
+    redirect(backToDesigner(formData, version.assessmentId, "need-questions"));
   }
 
   await prisma.assessmentVersion.updateMany({

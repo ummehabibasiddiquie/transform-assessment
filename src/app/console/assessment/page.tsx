@@ -127,7 +127,7 @@ function PaperEditor({
             </SubmitButton>
           </form>
         ) : null}
-        {working.status === "DRAFT" ? (
+        {working.status === "DRAFT" && working.tasks.length > 0 ? (
           <form action={publishDraft}>
             <input type="hidden" name="versionId" value={working.id} />
             {trackCode ? <input type="hidden" name="trackCode" value={trackCode} /> : null}
@@ -154,7 +154,8 @@ function PaperEditor({
 
       {working.tasks.length === 0 ? (
         <p className="rounded-lg border border-staff-line p-5 text-sm text-staff-body">
-          This paper is empty. Add questions here, then publish. That is what a blank paper is for.
+          This paper is empty. Use Add a question, then publish. You cannot publish until there is
+          at least one question.
         </p>
       ) : (
         working.tasks
@@ -250,9 +251,13 @@ export default async function AssessmentContentPage({
           ? "New version started. The previous published paper is unchanged until you publish."
           : saved === "saved"
             ? "Paper details saved."
-            : saved
-              ? "Saved."
-              : null;
+            : saved === "need-questions"
+              ? "Add at least one question before publishing."
+              : saved === "not-draft"
+                ? "Only a draft can be published."
+                : saved
+                  ? "Saved."
+                  : null;
   const currentGo = versionId && paperId
     ? `paper:${paperId}:${versionId}`
     : paperId
@@ -274,7 +279,17 @@ export default async function AssessmentContentPage({
       </div>
 
       {error ? <p className="text-sm text-staff-accent">{error}</p> : null}
-      {notice ? <p className="text-sm text-staff-body">{notice}</p> : null}
+      {notice ? (
+        <p
+          className={
+            saved === "need-questions" || saved === "not-draft"
+              ? "text-sm text-staff-accent"
+              : "text-sm text-staff-body"
+          }
+        >
+          {notice}
+        </p>
+      ) : null}
 
       <RolePaperSelect
         current={currentGo}
