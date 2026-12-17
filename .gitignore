@@ -42,6 +42,12 @@ yarn-error.log*
 /content/*.xlsx
 /content/*.docx
 
+# candidate uploads
+/uploads
+
+# local database backups
+/backups
+
 # vercel
 .vercel
 

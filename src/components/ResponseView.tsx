@@ -24,6 +24,25 @@ export function ResponseView({
       {family === "CUSTOM" || !["A", "P", "R", "C", "M", "I"].includes(family) ? (
         <AnswerBlocks content={content} />
       ) : null}
+      {Array.isArray(content.files) && content.files.length > 0 ? (
+        <div>
+          <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">Attached files</p>
+          <ul className="mt-1 space-y-1">
+            {(content.files as { name?: string; stored?: string; size?: number }[]).map((file) =>
+              file.stored ? (
+                <li key={file.stored}>
+                  <a
+                    className="text-staff-accent"
+                    href={`/api/evidence?file=${encodeURIComponent(file.stored)}`}
+                  >
+                    {file.name || "Download file"}
+                  </a>
+                </li>
+              ) : null,
+            )}
+          </ul>
+        </div>
+      ) : null}
       {Boolean(log.tools || log.verified) ? (
         <p>
           Tools: {String(log.tools ?? "not recorded")} · Verified:{" "}

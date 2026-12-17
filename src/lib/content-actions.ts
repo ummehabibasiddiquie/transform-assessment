@@ -24,8 +24,8 @@ function backToDesigner(formData: FormData, paperId?: string, extra?: string) {
   const returnTo = field(formData, "returnTo");
   if (returnTo.startsWith("/console/")) return returnTo;
   if (trackCode) return designerUrl(trackCode, paper, extra);
-  if (paper) return designerUrl(undefined, paper, extra);
-  return "/console/assessment";
+  if (paper) return `/console/assessment?paper=${encodeURIComponent(paper)}${extra ? `&saved=${encodeURIComponent(extra)}` : ""}`;
+  return "/console/library";
 }
 
 export async function createRolePaper(formData: FormData) {
@@ -41,7 +41,70 @@ export async function createRolePaper(formData: FormData) {
     entityId: assessment.id,
     metadata: { trackCode, title: assessment.name },
   });
-  redirect(designerUrl(trackCode, assessment.id, "created"));
+  redirect(
+    `/console/library/questions/role/${encodeURIComponent(trackCode)}?saved=` +
+      encodeURIComponent("Assessment added. Open it to add or edit tasks, then publish."),
+  );
+}
+
+export async function deleteRolePaper(formData: FormData) {
+  const staff = await staffOrLogin();
+  const paperId = field(formData, "paperId");
+  const trackCode = field(formData, "trackCode");
+  const returnTo = field(formData, "returnTo");
+  const back =
+    returnTo === "/console/library"
+      ? "/console/library"
+      : trackCode
+        ? `/console/library/questions/role/${encodeURIComponent(trackCode)}`
+        : "/console/library";
+  const paper = await prisma.assessment.findUnique({
+    where: { id: paperId },
+    include: {
+      versions: {
+        include: {
+          invites: { select: { id: true }, take: 1 },
+          attempts: { select: { id: true }, take: 1 },
+          tasks: { select: { id: true, responses: { select: { id: true }, take: 1 } } },
+        },
+      },
+    },
+  });
+  if (!paper) {
+    redirect(`${back}?error=` + encodeURIComponent("That assessment was not found."));
+  }
+  const used = paper.versions.some(
+    (version) =>
+      version.invites.length > 0 ||
+      version.attempts.length > 0 ||
+      version.tasks.some((task) => task.responses.length > 0),
+  );
+  if (used) {
+    await prisma.assessment.update({
+      where: { id: paper.id },
+      data: { status: "ARCHIVED" },
+    });
+  } else {
+    const versionIds = paper.versions.map((version) => version.id);
+    const taskIds = paper.versions.flatMap((version) => version.tasks.map((task) => task.id));
+    if (taskIds.length > 0) {
+      await prisma.taskMark.deleteMany({ where: { taskId: { in: taskIds } } });
+      await prisma.taskKey.deleteMany({ where: { taskId: { in: taskIds } } });
+      await prisma.task.deleteMany({ where: { id: { in: taskIds } } });
+    }
+    if (versionIds.length > 0) {
+      await prisma.assessmentVersion.deleteMany({ where: { id: { in: versionIds } } });
+    }
+    await prisma.assessment.delete({ where: { id: paper.id } });
+  }
+  await audit({
+    actorId: staff.userId,
+    action: "DELETE_PAPER",
+    entity: "Assessment",
+    entityId: paper.id,
+    metadata: { name: paper.name, archived: used },
+  });
+  redirect(`${back}?saved=` + encodeURIComponent("Assessment deleted."));
 }
 
 export async function createCustomBlankPaper(formData: FormData) {

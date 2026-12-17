@@ -369,7 +369,6 @@ function ImproveForm({
 }
 
 function CustomForm({
-  task,
   content,
   setContent,
 }: {
@@ -377,17 +376,8 @@ function CustomForm({
   content: Record<string, unknown>;
   setContent: Dispatch<SetStateAction<Record<string, unknown>>>;
 }) {
-  const notes =
-    task.referenceMaterial && !task.referenceMaterial.trim().startsWith("{")
-      ? task.referenceMaterial
-      : "";
   return (
     <div>
-      {notes ? (
-        <div className="rounded-lg border border-line bg-paper-2 p-4 text-sm leading-6 whitespace-pre-wrap">
-          {notes}
-        </div>
-      ) : null}
       <Field
         label="Your answer"
         value={content.answer}

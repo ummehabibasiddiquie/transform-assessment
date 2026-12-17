@@ -43,8 +43,8 @@ export default async function ConsoleHome() {
           </p>
           <h1 className="mt-2 font-serif text-4xl text-staff-strong">Dashboard</h1>
           <p className="mt-3 max-w-xl text-sm leading-6 text-staff-body">
-            Snapshot of hiring work. Open Candidates for the full list, or Tasks
-            to change questions without a developer.
+            Snapshot of hiring work. Open Candidates for the full list, or
+            Assessments to see the papers already uploaded.
           </p>
         </div>
         <div className="flex gap-2">

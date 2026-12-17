@@ -92,7 +92,7 @@ export function TaskEditorForm({
 
       <label className="block space-y-1.5">
         <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">
-          Reference material (optional)
+          Extra situation for this task only (optional)
         </span>
         <textarea
           name="referenceMaterial"

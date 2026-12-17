@@ -1,28 +1,10 @@
 import type { BankItem, PrismaClient } from "@prisma/client";
-import { MAX_TEST_DURATION_MIN, TEST_DURATION_MIN } from "./invite-email";
+import { TEST_DURATION_MIN } from "./invite-email";
+import { paperMinuteSplit } from "./test-minutes";
+import { taskOnlyMaterial } from "./briefing-text";
+import { parseBriefingFiles, parseFileLinks, serializeBriefingFiles, serializeFileLinks } from "./briefing-files";
 
-const MIN_TEST_DURATION_MIN = 15;
-
-export function clampTestMinutes(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return TEST_DURATION_MIN;
-  return Math.min(MAX_TEST_DURATION_MIN, Math.max(MIN_TEST_DURATION_MIN, Math.round(value)));
-}
-
-export function parseTestMinutes(raw: string) {
-  const text = raw.trim();
-  if (!text) return null;
-  const value = Number(text);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return clampTestMinutes(value);
-}
-
-export function paperMinuteSplit(totalMin: number) {
-  const duration = clampTestMinutes(totalMin);
-  const aptitude = Math.max(1, Math.round((duration * 15) / TEST_DURATION_MIN));
-  const problemSolving = Math.max(1, Math.round((duration * 15) / TEST_DURATION_MIN));
-  const role = Math.max(1, duration - aptitude - problemSolving);
-  return { duration, aptitude, problemSolving, role };
-}
+export { clampTestMinutes, parseTestMinutes, paperMinuteSplit } from "./test-minutes";
 
 function targetDifficulty(level: string) {
   const text = level.toLowerCase();
@@ -31,11 +13,36 @@ function targetDifficulty(level: string) {
   return 3;
 }
 
-function itemMinutes(item: BankItem) {
+function itemMinutes(item: { timeLimitMin?: number | null; responseType?: string | null }) {
   if (item.timeLimitMin && item.timeLimitMin > 0) return item.timeLimitMin;
   if (item.responseType === "PRACTICAL") return 8;
   if (item.responseType === "SHORT") return 3;
   return 2;
+}
+
+/** Keep pack order. Include every gate. Fill remaining minutes with later tasks. */
+export function fitAssessmentTasks<T extends { isGate: boolean; timeLimitMin: number | null; responseType: string }>(
+  tasks: T[],
+  maxMinutes: number,
+) {
+  const budget = Math.max(1, maxMinutes);
+  const chosen: T[] = [];
+  const skipped: T[] = [];
+  let used = 0;
+  for (const task of tasks) {
+    const mins = itemMinutes(task);
+    if (task.isGate || chosen.length === 0 || used + mins <= budget) {
+      chosen.push(task);
+      used += mins;
+    } else {
+      skipped.push(task);
+    }
+  }
+  for (const task of skipped) {
+    if (!task.isGate || chosen.includes(task)) continue;
+    chosen.push(task);
+  }
+  return chosen;
 }
 
 function pickUntilMinutes(items: BankItem[], maxMinutes: number, exposed: Set<string>) {
@@ -186,6 +193,8 @@ export async function writeItemsAsTasks(
   versionId: string,
   items: BankItem[],
   email?: string,
+  _briefing?: string,
+  sourcePaper = "",
 ) {
   for (const [index, item] of items.entries()) {
     const common = item.module !== "ROLE";
@@ -206,7 +215,10 @@ export async function writeItemsAsTasks(
         optionsJson: item.optionsJson,
         competencyName: item.competency,
         sourceId: item.sourceId,
+        sourcePaper,
         isGate: item.isGate,
+        unlockAfterMin: item.unlockAfterMin,
+        allowUpload: item.allowUpload,
       },
     });
     await prisma.taskKey.create({
@@ -227,11 +239,164 @@ export async function writeItemsAsTasks(
   }
 }
 
-export async function assembleTrackPaper(prisma: PrismaClient, trackCode: string, email: string) {
+export function trackAssessmentPaperName(track: { roleName: string }) {
+  return `${track.roleName} assessment`;
+}
+
+export async function publishTrackAssessmentPaper(
+  prisma: PrismaClient,
+  trackCode: string,
+) {
+  const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
+  if (!track || track.status !== "ACTIVE") return null;
+  const items = await prisma.bankItem.findMany({
+    where: { trackId: track.id, module: "ROLE", status: "APPROVED" },
+    orderBy: { sourceId: "asc" },
+  });
+  if (items.length === 0) return null;
+
+  const roleVersion = await ensureRoleVersionForTrack(prisma, track);
+  const name = trackAssessmentPaperName(track);
+  let assessment = await prisma.assessment.findFirst({
+    where: { roleVersionId: roleVersion.id, name },
+  });
+  if (!assessment) {
+    assessment = await prisma.assessment.create({
+      data: {
+        roleVersionId: roleVersion.id,
+        name,
+        durationMin: track.durationMin || TEST_DURATION_MIN,
+        briefingFile: track.briefingFile || "",
+        hasFile: Boolean(track.briefingFile),
+        status: "PUBLISHED",
+      },
+    });
+  } else {
+    await prisma.assessment.update({
+      where: { id: assessment.id },
+      data: {
+        durationMin: track.durationMin || TEST_DURATION_MIN,
+        briefingFile: track.briefingFile || "",
+        hasFile: Boolean(track.briefingFile),
+        status: "PUBLISHED",
+      },
+    });
+  }
+  const latest = await prisma.assessmentVersion.findFirst({
+    where: { assessmentId: assessment.id },
+    orderBy: { version: "desc" },
+  });
+  const version = await prisma.assessmentVersion.create({
+    data: {
+      assessmentId: assessment.id,
+      version: (latest?.version ?? 0) + 1,
+      status: "PUBLISHED",
+      publishedAt: new Date(),
+      instructions:
+        track.parentProfile.trim() ||
+        `Complete the assessment for ${track.roleName}. Save as you go. Answer keys are not shown.`,
+      aiPolicy: track.aiPolicy || "Follow the permission shown on each task.",
+      criticalGates: track.criticalGates,
+    },
+  });
+  await writeItemsAsTasks(prisma, version.id, items, undefined, track.parentProfile, name);
+  return version;
+}
+
+export async function publishNamedAssessmentPaper(
+  prisma: PrismaClient,
+  trackCode: string,
+  paperName: string,
+  sourceIds: string[],
+  fileOptions?: { hasFile: boolean; briefingFile?: string; fileLink?: string },
+) {
+  const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
+  if (!track || track.status !== "ACTIVE") {
+    throw new Error("Choose an active role.");
+  }
+  const name = paperName.trim();
+  if (!name) throw new Error("Give this assessment a name.");
+  const ids = [...new Set(sourceIds.map((id) => id.trim()).filter(Boolean))];
+  const items = await prisma.bankItem.findMany({
+    where: {
+      trackId: track.id,
+      module: "ROLE",
+      status: "APPROVED",
+      ...(ids.length > 0 ? { sourceId: { in: ids } } : {}),
+    },
+    orderBy: { sourceId: "asc" },
+  });
+  if (items.length === 0) {
+    throw new Error("That file has no tasks for this assessment.");
+  }
+
+  const roleVersion = await ensureRoleVersionForTrack(prisma, track);
+  const hasFile = fileOptions ? fileOptions.hasFile : Boolean(track.briefingFile);
+  const briefingFile = fileOptions
+    ? fileOptions.hasFile
+      ? fileOptions.briefingFile ?? ""
+      : ""
+    : track.briefingFile || "";
+  const fileLink = fileOptions?.fileLink?.trim() ?? "";
+  let assessment = await prisma.assessment.findFirst({
+    where: { roleVersionId: roleVersion.id, name, status: { not: "ARCHIVED" } },
+  });
+  if (!assessment) {
+    assessment = await prisma.assessment.create({
+      data: {
+        roleVersionId: roleVersion.id,
+        name,
+        durationMin: track.durationMin || TEST_DURATION_MIN,
+        briefingFile,
+        hasFile,
+        fileLink,
+        status: "PUBLISHED",
+      },
+    });
+  } else {
+    await prisma.assessment.update({
+      where: { id: assessment.id },
+      data: {
+        durationMin: track.durationMin || TEST_DURATION_MIN,
+        briefingFile,
+        hasFile,
+        fileLink,
+        status: "PUBLISHED",
+      },
+    });
+  }
+  const latest = await prisma.assessmentVersion.findFirst({
+    where: { assessmentId: assessment.id },
+    orderBy: { version: "desc" },
+  });
+  const version = await prisma.assessmentVersion.create({
+    data: {
+      assessmentId: assessment.id,
+      version: (latest?.version ?? 0) + 1,
+      status: "PUBLISHED",
+      publishedAt: new Date(),
+      instructions:
+        track.parentProfile.trim() ||
+        `Complete ${name}. Save as you go. Answer keys are not shown.`,
+      aiPolicy: track.aiPolicy || "Follow the permission shown on each task.",
+      criticalGates: track.criticalGates,
+    },
+  });
+  await writeItemsAsTasks(prisma, version.id, items, undefined, track.parentProfile, name);
+  return { assessment, version };
+}
+
+export async function assembleTrackPaper(
+  prisma: PrismaClient,
+  trackCode: string,
+  email: string,
+  minutes?: number,
+) {
   const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
   if (!track || track.status !== "ACTIVE") {
     throw new Error("Choose an active role and level.");
   }
+  const durationMin = paperMinuteSplit(minutes ?? track.durationMin).duration;
 
   const exposedRows = await prisma.questionExposure.findMany({
     where: { email: email.toLowerCase() },
@@ -239,7 +404,11 @@ export async function assembleTrackPaper(prisma: PrismaClient, trackCode: string
   });
   const exposed = new Set(exposedRows.map((row) => row.sourceId));
   const items = await prisma.bankItem.findMany({ where: { status: "APPROVED" } });
-  const { aptitude, problemSolving, role } = planTrackItems(track, items, exposed);
+  const { aptitude, problemSolving, role } = planTrackItems(
+    { ...track, durationMin },
+    items,
+    exposed,
+  );
 
   if (aptitude.length === 0 || problemSolving.length === 0 || role.length === 0) {
     throw new Error("This role does not have approved common and role questions yet.");
@@ -248,7 +417,6 @@ export async function assembleTrackPaper(prisma: PrismaClient, trackCode: string
   const selected = [...aptitude, ...problemSolving, ...role];
   const roleLabel = trackRoleLabel(track);
   const roleVersion = await ensureRoleVersionForTrack(prisma, track);
-  const durationMin = paperMinuteSplit(track.durationMin).duration;
 
   let assessment = await prisma.assessment.findFirst({
     where: { roleVersionId: roleVersion.id, name: roleLabel, durationMin },
@@ -281,4 +449,127 @@ export async function assembleTrackPaper(prisma: PrismaClient, trackCode: string
 
   await writeItemsAsTasks(prisma, version.id, selected, email);
   return version;
+}
+
+export async function assembleSelectedAssessments(
+  prisma: PrismaClient,
+  versionIds: string[],
+  minutes: number,
+) {
+  const durationMin = paperMinuteSplit(minutes).duration;
+  const uniqueIds = [...new Set(versionIds.map((id) => id.trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    throw new Error("Choose at least one assessment for this role.");
+  }
+  const versions = await prisma.assessmentVersion.findMany({
+    where: { id: { in: uniqueIds }, status: "PUBLISHED" },
+    include: {
+      tasks: { include: { key: true }, orderBy: { sequence: "asc" } },
+      assessment: true,
+    },
+  });
+  const ordered = uniqueIds
+    .map((id) => versions.find((row) => row.id === id))
+    .filter((row): row is NonNullable<typeof row> => Boolean(row));
+  if (ordered.length === 0) {
+    throw new Error("Choose a published assessment.");
+  }
+  const empty = ordered.find((row) => row.tasks.length === 0);
+  if (empty) {
+    throw new Error("That assessment has no questions yet.");
+  }
+
+  const first = ordered[0];
+  const allTasks = ordered.flatMap((row) =>
+    row.tasks.map((task) => ({
+      ...task,
+      sourcePaper: task.sourcePaper.trim() || row.assessment.name,
+      sourceBriefing: row.instructions,
+    })),
+  );
+  const selectedTasks = fitAssessmentTasks(allTasks, durationMin);
+  if (selectedTasks.length === 0) {
+    throw new Error("That assessment has no questions that fit the time you entered.");
+  }
+  const name =
+    ordered.length === 1
+      ? first.assessment.name
+      : ordered.map((row) => row.assessment.name).join(" + ");
+  const openFiles = ordered.flatMap((row) =>
+    row.assessment.hasFile ? parseBriefingFiles(row.assessment.briefingFile) : [],
+  );
+  const fileLinks = ordered.flatMap((row) => parseFileLinks(row.assessment.fileLink));
+  const assessment = await prisma.assessment.create({
+    data: {
+      roleVersionId: first.assessment.roleVersionId,
+      name,
+      durationMin,
+      briefingFile: serializeBriefingFiles(openFiles),
+      hasFile: openFiles.length > 0,
+      fileLink: serializeFileLinks(fileLinks),
+      status: "PUBLISHED",
+    },
+  });
+  const version = await prisma.assessmentVersion.create({
+    data: {
+      assessmentId: assessment.id,
+      version: 1,
+      status: "PUBLISHED",
+      publishedAt: new Date(),
+      instructions:
+        (ordered.length === 1
+          ? first.instructions.trim()
+          : ordered
+              .map((row) => {
+                const body = row.instructions.trim();
+                return body ? `${row.assessment.name}\n${body}` : row.assessment.name;
+              })
+              .join("\n\n")) || "Answer the assessment. Save as you go. Answer keys are not shown.",
+      aiPolicy: first.aiPolicy,
+      criticalGates: first.criticalGates,
+    },
+  });
+
+  let sequence = 1;
+  for (const task of selectedTasks) {
+      const created = await prisma.task.create({
+        data: {
+          assessmentVersionId: version.id,
+          sequence,
+          family: task.family,
+          title: task.title,
+          instructions: task.instructions,
+          referenceMaterial: taskOnlyMaterial(task.sourceBriefing, task.referenceMaterial),
+          responseType: task.responseType,
+          timeLimitMin: task.timeLimitMin,
+          aiAllowed: task.aiAllowed,
+          searchAllowed: task.searchAllowed,
+          evidenceNotes: task.evidenceNotes,
+          module: task.module,
+          optionsJson: task.optionsJson,
+          competencyName: task.competencyName,
+          sourceId: task.sourceId,
+          sourcePaper: task.sourcePaper,
+          isGate: task.isGate,
+          unlockAfterMin: task.unlockAfterMin,
+          allowUpload: task.allowUpload,
+        },
+      });
+      if (task.key) {
+        await prisma.taskKey.create({
+          data: {
+            taskId: created.id,
+            answerKey: task.key.answerKey,
+            rubric: task.key.rubric,
+            evidence: task.key.evidence,
+          },
+        });
+      }
+      sequence += 1;
+  }
+
+  return prisma.assessmentVersion.findUniqueOrThrow({
+    where: { id: version.id },
+    include: { tasks: { select: { sourceId: true } } },
+  });
 }

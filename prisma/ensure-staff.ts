@@ -5,9 +5,7 @@ const prisma = new PrismaClient();
 
 const STAFF = [
   { name: "Aisha Rahman", email: "ivan.p@example.net", role: "ADMIN" },
-  { name: "Neel Joshi", email: "zara.a@example.net", role: "DESIGNER" },
   { name: "Meera Kapoor", email: "ivan.p@example.net", role: "EVALUATOR" },
-  { name: "Arjun Desai", email: "maria.s@example.com", role: "HIRING_MANAGER" },
 ];
 
 async function main() {

@@ -7,7 +7,69 @@ import { audit } from "@/lib/audit";
 import { importContentLibrary } from "@/lib/library-import";
 import { parseChoices } from "@/lib/question-shape";
 import { parseTestMinutes } from "@/lib/assemble";
-import { importQuestionSheet, optionsJsonFor } from "@/lib/question-sheet";
+import { mkdir, writeFile } from "fs/promises";
+import path from "path";
+import JSZip from "jszip";
+import { extractDocxText } from "@/lib/docx-text";
+import { serializeBriefingFiles } from "@/lib/briefing-files";
+import {
+  assessmentFileLink,
+  assessmentHasFileFlag,
+  importQuestionSheet,
+  isQuestionWorkbook,
+  optionsJsonFor,
+  questionFileBlocker,
+} from "@/lib/question-sheet";
+import { publishNamedAssessmentPaper } from "@/lib/assemble";
+import { ensureDefaultRounds, ensureDefaultRoundsForTracks } from "@/lib/interview-setup";
+
+const PACK_SKIP = /(^|\/)(__macosx|\.ds_store|thumbs\.db)(\/|$)/i;
+const PACK_EXT = /\.(docx|doc|pdf|xlsx|xls|csv|pptx|ppt|txt|png|jpe?g)$/i;
+
+type PackFile = { name: string; bytes: Buffer };
+
+function safeFileName(name: string) {
+  return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "file";
+}
+
+async function filesFromAssessmentZip(raw: Buffer): Promise<{ workbook: Buffer; pack: PackFile[] }> {
+  const zip = await JSZip.loadAsync(raw);
+  const xlsxEntries: PackFile[] = [];
+  const pack: PackFile[] = [];
+  for (const [entryName, entry] of Object.entries(zip.files)) {
+    if (entry.dir || PACK_SKIP.test(entryName)) continue;
+    const base = entryName.split(/[/\\]/).pop() ?? entryName;
+    if (!base || base.startsWith(".")) continue;
+    const bytes = Buffer.from(await entry.async("nodebuffer"));
+    const lower = entryName.toLowerCase();
+    if (lower.endsWith(".xlsx")) {
+      xlsxEntries.push({ name: base, bytes });
+      continue;
+    }
+    if (PACK_EXT.test(lower)) pack.push({ name: base, bytes });
+  }
+  const workbookEntry =
+    xlsxEntries.find((item) => {
+      try {
+        return isQuestionWorkbook(item.bytes);
+      } catch {
+        return false;
+      }
+    }) ?? xlsxEntries[0];
+  if (!workbookEntry) {
+    redirect(
+      "/console/library?error=" +
+        encodeURIComponent(
+          "That zip needs the assessment Excel (Roles + Briefing + Tasks). Other files in the zip are given to the candidate.",
+        ),
+    );
+  }
+  for (const extra of xlsxEntries) {
+    if (extra === workbookEntry) continue;
+    pack.push(extra);
+  }
+  return { workbook: Buffer.from(workbookEntry.bytes), pack };
+}
 
 export async function importLibraryFile(formData: FormData) {
   const staff = await requireStaff("editAssessment");
@@ -40,13 +102,14 @@ export async function addTrack(formData: FormData) {
   const level = String(formData.get("level") ?? "").trim();
   const code = String(formData.get("code") ?? "").trim();
   if (!roleName || !level || !code) {
-    redirect("/console/library/configure?error=" + encodeURIComponent("Role, level, and code are required."));
+    redirect("/console/library?error=" + encodeURIComponent("Role, level, and code are required."));
   }
-  await prisma.assessmentTrack.upsert({
+  const track = await prisma.assessmentTrack.upsert({
     where: { code },
-    update: { roleName, level, status: "ACTIVE" },
-    create: { code, roleName, level, status: "ACTIVE" },
+    update: { roleName, level, paperKind: "ASSESSMENT", status: "ACTIVE" },
+    create: { code, roleName, level, paperKind: "ASSESSMENT", status: "ACTIVE" },
   });
+  await ensureDefaultRounds(prisma, track.id);
   await audit({
     actorId: staff.userId,
     action: "ADD_TRACK",
@@ -54,7 +117,7 @@ export async function addTrack(formData: FormData) {
     entityId: code,
     metadata: { roleName, level },
   });
-  redirect("/console/library/configure?saved=track");
+  redirect(`/console/library/questions/role/${encodeURIComponent(track.code)}?saved=track`);
 }
 
 export async function saveTrackDuration(formData: FormData) {
@@ -70,7 +133,7 @@ export async function saveTrackDuration(formData: FormData) {
   }
   const track = await prisma.assessmentTrack.findUnique({ where: { code } });
   if (!track) {
-    redirect("/console/library/questions?error=" + encodeURIComponent("That role was not found."));
+    redirect("/console/library?error=" + encodeURIComponent("That role was not found."));
   }
   await prisma.assessmentTrack.update({
     where: { code },
@@ -83,14 +146,141 @@ export async function importRoleQuestions(formData: FormData) {
   const staff = await requireStaff("editAssessment");
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
-    redirect("/console/library/configure?error=" + encodeURIComponent("Choose the Excel question file."));
+    redirect("/console/library?error=" + encodeURIComponent("Choose the Excel question file."));
   }
-  if (!file.name.toLowerCase().endsWith(".xlsx")) {
-    redirect("/console/library/configure?error=" + encodeURIComponent("Upload an .xlsx file."));
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith(".xlsx") && !lower.endsWith(".zip")) {
+    redirect(
+      "/console/library?error=" +
+        encodeURIComponent(
+          "Upload the assessment Excel, or a zip with that Excel plus every file the candidate should receive.",
+        ),
+    );
   }
+  const trackCode = String(formData.get("trackCode") ?? "").trim();
+  const paperTitle = String(formData.get("paperTitle") ?? "").trim();
   const mode = formData.get("mode") === "replace" ? "replace" : "add";
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const summary = await importQuestionSheet(prisma, buffer, mode);
+  const raw = Buffer.from(await file.arrayBuffer());
+  let buffer = raw;
+  let pack: PackFile[] = [];
+  if (lower.endsWith(".zip")) {
+    const extracted = await filesFromAssessmentZip(raw);
+    buffer = Buffer.from(extracted.workbook);
+    pack = extracted.pack;
+  }
+  if (trackCode) {
+    const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
+    if (!track || track.status !== "ACTIVE") {
+      redirect("/console/library?error=" + encodeURIComponent("Choose an existing role for this paper."));
+    }
+    if (!paperTitle) {
+      redirect(
+        `/console/library/questions/role/${encodeURIComponent(trackCode)}?error=` +
+          encodeURIComponent("Give this assessment a name."),
+      );
+    }
+  }
+  const blocked = questionFileBlocker(buffer, pack.length, trackCode);
+  const roleBack = trackCode
+    ? `/console/library/questions/role/${encodeURIComponent(trackCode)}`
+    : "/console/library";
+  if (blocked) {
+    redirect(roleBack + "?error=" + encodeURIComponent(blocked));
+  }
+  const summary = await importQuestionSheet(prisma, buffer, mode, trackCode, !paperTitle);
+  if (summary.roleCodes.length > 0) {
+    const importedTracks = await prisma.assessmentTrack.findMany({
+      where: { code: { in: summary.roleCodes } },
+      select: { id: true },
+    });
+    await ensureDefaultRoundsForTracks(
+      prisma,
+      importedTracks.map((track) => track.id),
+    );
+  }
+  const fileFlag = assessmentHasFileFlag(buffer, pack.length);
+  const fileLink = assessmentFileLink(buffer) ?? "";
+  if (fileFlag.hasFile && pack.length > 0 && trackCode) {
+    const track = await prisma.assessmentTrack.findUnique({
+      where: { code: trackCode },
+      select: { parentProfile: true },
+    });
+    const docx = pack.find((item) => item.name.toLowerCase().endsWith(".docx"));
+    if (track && !track.parentProfile.trim() && docx) {
+      const extractedText = await extractDocxText(docx.bytes);
+      if (extractedText.trim()) {
+        await prisma.assessmentTrack.update({
+          where: { code: trackCode },
+          data: { parentProfile: extractedText },
+        });
+      }
+    }
+  }
+  if (trackCode && paperTitle && summary.created + summary.updated > 0) {
+    try {
+      const published = await publishNamedAssessmentPaper(
+        prisma,
+        trackCode,
+        paperTitle,
+        summary.importedSourceIds,
+        { hasFile: fileFlag.hasFile, briefingFile: "", fileLink },
+      );
+      if (fileFlag.hasFile && pack.length > 0) {
+        const folder = path.join(
+          process.cwd(),
+          "uploads",
+          "briefings",
+          trackCode,
+          published.assessment.id,
+        );
+        await mkdir(folder, { recursive: true });
+        const storedPaths: string[] = [];
+        for (const item of pack) {
+          const stored = safeFileName(item.name);
+          await writeFile(path.join(folder, stored), item.bytes);
+          storedPaths.push(path.posix.join(trackCode, published.assessment.id, stored));
+        }
+        await prisma.assessment.update({
+          where: { id: published.assessment.id },
+          data: { briefingFile: serializeBriefingFiles(storedPaths), hasFile: true },
+        });
+      }
+    } catch (error) {
+      redirect(
+        roleBack +
+          "?error=" +
+          encodeURIComponent(error instanceof Error ? error.message : "Could not save this assessment."),
+      );
+    }
+  } else if (pack.length > 0 && summary.roleCodes.length > 0) {
+    const assessmentCodes = await prisma.assessmentTrack.findMany({
+      where: { code: { in: summary.roleCodes } },
+      select: { code: true, parentProfile: true },
+    });
+    for (const track of assessmentCodes) {
+      const folder = path.join(process.cwd(), "uploads", "briefings", track.code);
+      await mkdir(folder, { recursive: true });
+      const storedPaths: string[] = [];
+      let extractedText = "";
+      for (const item of pack) {
+        const stored = safeFileName(item.name);
+        await writeFile(path.join(folder, stored), item.bytes);
+        storedPaths.push(path.posix.join(track.code, stored));
+        if (!extractedText && stored.toLowerCase().endsWith(".docx")) {
+          extractedText = await extractDocxText(Buffer.from(item.bytes));
+        }
+      }
+      await prisma.assessmentTrack.update({
+        where: { code: track.code },
+        data: {
+          briefingFile: serializeBriefingFiles(storedPaths),
+          ...(extractedText && !track.parentProfile.trim()
+            ? { parentProfile: extractedText }
+            : {}),
+        },
+      });
+    }
+  }
   await audit({
     actorId: staff.userId,
     action: "IMPORT_ROLE_QUESTIONS",
@@ -108,8 +298,9 @@ export async function importRoleQuestions(formData: FormData) {
   });
   if (summary.created + summary.updated === 0) {
     redirect(
-      "/console/library/configure?error=" +
-        encodeURIComponent(summary.errors[0] ?? "No questions were imported."),
+      roleBack +
+        "?error=" +
+        encodeURIComponent(summary.errors[0] ?? "No tasks were imported."),
     );
   }
   const parts = [
@@ -125,7 +316,8 @@ export async function importRoleQuestions(formData: FormData) {
       ? ` ${summary.errors.length} row(s) skipped. First problem: ${summary.errors[0]}`
       : "";
   redirect(
-    "/console/library/configure?saved=" +
+    roleBack +
+      "?saved=" +
       encodeURIComponent(`${parts.join(", ")}.${changed}${note}`),
   );
 }
@@ -145,7 +337,7 @@ export async function addBankQuestion(formData: FormData) {
   const responseType = String(formData.get("responseType") ?? "MCQ");
   const answerKey = String(formData.get("answerKey") ?? "").trim();
   const choices = parseChoices(String(formData.get("options") ?? ""));
-  const back = consoleReturn(formData, "/console/library/configure");
+  const back = consoleReturn(formData, "/console/library");
   if (!title || !prompt) {
     redirect(`${back}${back.includes("?") ? "&" : "?"}error=` + encodeURIComponent("Title and question text are required."));
   }
@@ -160,7 +352,7 @@ export async function addBankQuestion(formData: FormData) {
     data: {
       sourceId,
       module: moduleName,
-      trackId: moduleName === "ROLE" ? track?.id : null,
+      ...(moduleName === "ROLE" && track?.id ? { track: { connect: { id: track.id } } } : {}),
       responseType: choices.length >= 2 && responseType === "SHORT" ? "MCQ" : responseType,
       title,
       prompt,
@@ -246,9 +438,8 @@ export async function saveBankQuestion(formData: FormData) {
   if (back) {
     redirect(back.includes("?") ? `${back}&saved=1` : `${back}?saved=1`);
   }
-  const role =
-    item.module === "ROLE"
-      ? (await prisma.assessmentTrack.findUnique({ where: { id: item.trackId ?? "" } }))?.code ?? "COMMON"
-      : "COMMON";
-  redirect(`/console/library/questions/role/${role}?saved=1`);
+  const role = item.trackId
+    ? (await prisma.assessmentTrack.findUnique({ where: { id: item.trackId } }))?.code
+    : null;
+  redirect(role ? `/console/library/questions/role/${role}?saved=1` : "/console/library?saved=1");
 }

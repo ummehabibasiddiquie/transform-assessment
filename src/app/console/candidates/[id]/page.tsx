@@ -33,8 +33,70 @@ import { requireStaff } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import { defaultCompleteByInput, HR_CONTACT_EMAIL } from "@/lib/invite-email";
 import { optionsText } from "@/lib/question-sheet";
+import { taskOnlyMaterial } from "@/lib/briefing-text";
+import { BriefingHtml } from "@/components/BriefingHtml";
+import {
+  findTrackForRoleLabel,
+  generateInterviewFollowUps,
+} from "@/lib/interview-setup";
+import { addCandidateFollowUp, deleteCandidateFollowUp } from "@/lib/interview-actions";
+import { ensureHrExecutiveTracks, ROUNDS_ONLY } from "@/lib/hr-rounds";
+import { ensureHiringProcess, ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
+import { CandidateRoundsRecord } from "@/components/CandidateRoundsRecord";
+import { CandidateRoundPipeline } from "@/components/CandidateRoundPipeline";
+import { trackForCandidate } from "@/lib/round-pipeline";
 
 export const maxDuration = 60;
+
+async function RoundPipelineForCandidate({
+  candidate,
+  staff,
+  decided,
+}: {
+  candidate: {
+    id: string;
+    trackCode: string;
+    invites: {
+      assessmentVersion: { assessment: { roleVersion: { role: { name: string } } } };
+    }[];
+  };
+  staff: { userId: string; role: string };
+  decided: boolean;
+}) {
+  const track = await trackForCandidate(prisma, candidate);
+  if (!track) return null;
+  const { ensureDefaultRounds } = await import("@/lib/interview-setup");
+  const { ensureHiringProcess } = await import("@/lib/hiring-process");
+  await ensureHiringProcess(prisma, track);
+  await ensureDefaultRounds(prisma, track.id);
+  const rounds = await prisma.interviewRound.findMany({
+    where: { trackId: track.id },
+    orderBy: { sortOrder: "asc" },
+    include: { questions: { orderBy: { sortOrder: "asc" } } },
+  });
+  const records = await prisma.candidateRoundRecord.findMany({
+    where: { candidateId: candidate.id },
+    include: { interviewer: { select: { name: true } } },
+  });
+  const staffUsers = await prisma.user.findMany({
+    where: { active: true },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, role: true },
+  });
+  return (
+    <CandidateRoundPipeline
+      candidateId={candidate.id}
+      trackCode={track.code}
+      level={track.level}
+      rounds={rounds}
+      records={records}
+      staffUsers={staffUsers}
+      staffId={staff.userId}
+      canAssign={can(staff.role, "decide")}
+      decided={decided}
+    />
+  );
+}
 
 function formatMarks(points: number) {
   return Number.isInteger(points) ? String(points) : points.toFixed(1);
@@ -59,11 +121,14 @@ export default async function CandidateDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ auto?: string; mail?: string }>;
+  searchParams: Promise<{ auto?: string; mail?: string; saved?: string; error?: string }>;
 }) {
   const { id } = await params;
-  const { auto = "", mail = "" } = await searchParams;
+  const { auto = "", mail = "", saved = "", error = "" } = await searchParams;
   const staff = await requireStaff("viewCandidates");
+  await ensureHrExecutiveTracks(prisma);
+  await ensureSysAdminTracks(prisma);
+  await ensureHiringProcesses(prisma);
   const candidate = await prisma.candidate.findUnique({
     where: { id },
     include: {
@@ -73,7 +138,12 @@ export default async function CandidateDetailPage({
         include: {
           assessmentVersion: {
             include: {
-              assessment: { select: { name: true } },
+              assessment: {
+                select: {
+                  name: true,
+                  roleVersion: { select: { role: { select: { name: true } } } },
+                },
+              },
               tasks: {
                 orderBy: { sequence: "asc" },
                 select: {
@@ -97,6 +167,7 @@ export default async function CandidateDetailPage({
         take: 1,
         include: {
           interview: true,
+          followUps: { orderBy: { createdAt: "asc" } },
           evaluations: true,
           responses: true,
           suggestions: true,
@@ -108,7 +179,10 @@ export default async function CandidateDetailPage({
               assessment: {
                 include: {
                   roleVersion: {
-                    include: { competencies: { orderBy: { sortOrder: "asc" } } },
+                    include: {
+                      role: true,
+                      competencies: { orderBy: { sortOrder: "asc" } },
+                    },
                   },
                 },
               },
@@ -120,11 +194,48 @@ export default async function CandidateDetailPage({
   });
   if (!candidate) notFound();
 
+  if (candidate.trackCode) {
+    const track = await prisma.assessmentTrack.findUnique({ where: { code: candidate.trackCode } });
+    if (track?.paperKind === ROUNDS_ONLY) {
+      await ensureHiringProcess(prisma, track);
+      const rounds = await prisma.interviewRound.findMany({
+        where: { trackId: track.id },
+        orderBy: { sortOrder: "asc" },
+        include: { questions: { orderBy: { sortOrder: "asc" } } },
+      });
+      const records = await prisma.candidateRoundRecord.findMany({
+        where: { candidateId: candidate.id },
+        include: { interviewer: { select: { name: true } } },
+      });
+      const staffUsers = await prisma.user.findMany({
+        where: { active: true },
+        orderBy: { name: "asc" },
+        select: { id: true, name: true },
+      });
+      return (
+        <CandidateRoundsRecord
+          candidate={candidate}
+          track={track}
+          rounds={rounds}
+          records={records}
+          decision={candidate.decisions[0] ?? null}
+          staff={staff}
+          staffUsers={staffUsers}
+          saved={saved}
+          error={error}
+        />
+      );
+    }
+  }
+
   const baseUrl = appUrl(await headers());
   const invite = candidate.invites[0];
   const inviteUrl = invite ? `${baseUrl}/a/${invite.token}` : "";
   const attempt = candidate.attempts[0];
-  if (staff.role === "EVALUATOR" && attempt?.status !== "SUBMITTED") {
+  const assignedHere = await prisma.candidateRoundRecord.count({
+    where: { candidateId: candidate.id, interviewerId: staff.userId },
+  });
+  if (staff.role === "EVALUATOR" && attempt?.status !== "SUBMITTED" && assignedHere === 0) {
     return (
       <div className="space-y-4">
         <Link href="/console/candidates" className="text-sm text-staff-accent">
@@ -170,6 +281,29 @@ export default async function CandidateDetailPage({
   const lowScores = attempt?.evaluations.filter((item) => item.score <= 3) ?? [];
   const focusProbes =
     lowScores.length > 0 ? INTERVIEW_PROBES.slice(0, 3) : INTERVIEW_PROBES.slice(0, 2);
+
+  if (attempt?.status === "SUBMITTED") {
+    await generateInterviewFollowUps(prisma, attempt.id);
+  }
+  const followUps =
+    attempt?.status === "SUBMITTED"
+      ? await prisma.interviewFollowUp.findMany({
+          where: { attemptId: attempt.id },
+          orderBy: { createdAt: "asc" },
+        })
+      : [];
+  const roleLabel =
+    attempt?.assessmentVersion.assessment.roleVersion.role.name ??
+    invite?.assessmentVersion.assessment.name ??
+    "";
+  const track = roleLabel ? await findTrackForRoleLabel(prisma, roleLabel) : null;
+  const interviewRounds = track
+    ? await prisma.interviewRound.findMany({
+        where: { trackId: track.id },
+        orderBy: { sortOrder: "asc" },
+        include: { questions: { orderBy: { sortOrder: "asc" } } },
+      })
+    : [];
 
   return (
     <div className="space-y-8">
@@ -245,6 +379,12 @@ export default async function CandidateDetailPage({
             This is the exact paper on their invite link. It does not change if you update the
             library later. Open it only if you need to check what they were sent.
           </p>
+          {invite.assessmentVersion.instructions.trim() ? (
+            <div className="mb-4 rounded-md border border-staff-line p-4">
+              <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">Assessment briefing</p>
+              <BriefingHtml text={invite.assessmentVersion.instructions} className="mt-2 text-staff-body" />
+            </div>
+          ) : null}
           <div className="space-y-4">
             {PAPER_PARTS.map((part) => {
               const tasks = invite.assessmentVersion.tasks.filter((task) => task.module === part.module);
@@ -293,9 +433,16 @@ export default async function CandidateDetailPage({
         <section className="grid gap-3 sm:grid-cols-3">
           {Object.values(
             scoreModules(attempt.assessmentVersion.tasks, attempt.responses, attempt.taskMarks),
-          ).map((score) => (
+          )
+            .filter((score) => score.total > 0)
+            .map((score) => (
             <div key={score.label} className="rounded-lg border border-staff-line p-4">
-              <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">{score.label}</p>
+              <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
+                {score.label === "Part 3 · Role-specific" &&
+                attempt.assessmentVersion.tasks.every((task) => task.module === "ROLE")
+                  ? "Assessment tasks"
+                  : score.label}
+              </p>
               <p className="mt-1 font-serif text-3xl text-staff-strong">
                 {formatMarks(score.points)} / {score.total}
               </p>
@@ -511,13 +658,19 @@ export default async function CandidateDetailPage({
                           </p>
                         </div>
                       ) : null}
-                      {task.referenceMaterial ? (
+                      {taskOnlyMaterial(
+                        attempt.assessmentVersion.instructions,
+                        task.referenceMaterial,
+                      ) ? (
                         <div>
                           <p className="text-xs uppercase tracking-[0.14em] text-staff-muted font-medium">
                             Reference Material
                           </p>
                           <p className="mt-1 whitespace-pre-wrap text-xs text-staff-muted">
-                            {task.referenceMaterial}
+                            {taskOnlyMaterial(
+                              attempt.assessmentVersion.instructions,
+                              task.referenceMaterial,
+                            )}
                           </p>
                         </div>
                       ) : null}
@@ -630,6 +783,86 @@ export default async function CandidateDetailPage({
               Save scores
             </button>
           </form>
+        </section>
+      ) : null}
+
+      {error ? <p className="text-sm text-staff-accent">{error}</p> : null}
+      {saved === "round" ? (
+        <p className="text-sm text-staff-muted">Round saved for this candidate.</p>
+      ) : null}
+      {saved === "proceed" ? (
+        <p className="text-sm text-staff-muted">Round saved. This candidate moves to the next round.</p>
+      ) : null}
+      {saved === "assign" ? (
+        <p className="text-sm text-staff-muted">Interviewer assigned for this round.</p>
+      ) : null}
+
+      {attempt?.status === "SUBMITTED" ? (
+        <RoundPipelineForCandidate candidate={candidate} staff={staff} decided={candidate.status === "DECIDED"} />
+      ) : null}
+
+      {attempt?.status === "SUBMITTED" ? (
+        <section className="rounded-lg border border-staff-line p-5">
+          <h2 className="font-serif text-2xl text-staff-strong">Suggested interview questions</h2>
+          <p className="mt-2 text-sm text-staff-muted">
+            Role bank questions for each round, plus follow-ups from this candidate’s answers
+            and the evaluator’s still-unclear notes.
+          </p>
+          {interviewRounds.map((round) => (
+            <div key={round.id} className="mt-4">
+              <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">
+                {round.name}
+              </p>
+              {round.questions.length === 0 ? (
+                <p className="mt-1 text-sm text-staff-muted">No bank questions for this round yet.</p>
+              ) : (
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-staff-body">
+                  {round.questions.map((question) => (
+                    <li key={question.id}>{question.prompt}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+          <div className="mt-5">
+            <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">
+              Follow-ups from this assessment
+            </p>
+            {followUps.length === 0 ? (
+              <p className="mt-1 text-sm text-staff-muted">
+                No extra follow-ups yet. Save “still unclear” notes to add some.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-2 text-sm text-staff-body">
+                {followUps.map((item) => (
+                  <li key={item.id} className="flex items-start justify-between gap-3">
+                    <span>{item.prompt}</span>
+                    {item.source === "MANUAL" ? (
+                      <form action={deleteCandidateFollowUp}>
+                        <input type="hidden" name="candidateId" value={candidate.id} />
+                        <input type="hidden" name="followUpId" value={item.id} />
+                        <button className="text-staff-accent">Remove</button>
+                      </form>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form action={addCandidateFollowUp} className="mt-3 space-y-2">
+              <input type="hidden" name="candidateId" value={candidate.id} />
+              <input type="hidden" name="attemptId" value={attempt.id} />
+              <textarea
+                name="prompt"
+                required
+                rows={2}
+                placeholder="Add a question for this candidate"
+                className="w-full rounded-md border border-staff-line bg-staff-bg px-3 py-2 text-sm text-staff-text"
+              />
+              <button className="rounded-md border border-staff-accent px-4 py-2 text-sm text-staff-accent">
+                Add question
+              </button>
+            </form>
+          </div>
         </section>
       ) : null}
 

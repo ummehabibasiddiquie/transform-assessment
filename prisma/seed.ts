@@ -66,11 +66,6 @@ async function main() {
     });
   }
 
-  await prisma.user.updateMany({
-    where: { role: { in: ["DESIGNER", "HIRING_MANAGER"] } },
-    data: { active: false },
-  });
-
   if ((await prisma.assessment.count()) > 0) {
     console.log("Staff accounts ready. Assessment already exists; skipping content seed.");
     console.log("Password for seeded staff accounts: transform123");

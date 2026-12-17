@@ -1,9 +1,9 @@
 import type { PrismaClient } from "@prisma/client";
 import {
   ensureRoleVersionForTrack,
-  planTrackItems,
+  publishTrackAssessmentPaper,
+  trackAssessmentPaperName,
   trackRoleLabel,
-  writeItemsAsTasks,
 } from "@/lib/assemble";
 import { TEST_DURATION_MIN } from "@/lib/invite-email";
 
@@ -18,13 +18,14 @@ export function isStaffPaper(name: string, roleName: string) {
 }
 
 export function designerUrl(trackCode?: string, paperId?: string, extra?: string, versionId?: string) {
+  if (!trackCode) return "/console/library";
   const params = new URLSearchParams();
-  if (trackCode) params.set("role", trackCode);
-  if (paperId) params.set("paper", paperId);
+  if (paperId) params.set("assessment", paperId);
   if (versionId) params.set("version", versionId);
   if (extra) params.set("saved", extra);
   const query = params.toString();
-  return query ? `/console/assessment?${query}` : "/console/assessment";
+  const path = `/console/library/questions/role/${encodeURIComponent(trackCode)}`;
+  return query ? `${path}?${query}` : path;
 }
 
 export async function publishedPapersForDesigner(
@@ -32,7 +33,11 @@ export async function publishedPapersForDesigner(
   tracks: { code: string; roleName: string; level: string }[],
 ) {
   const versions = await prisma.assessmentVersion.findMany({
-    where: { status: "PUBLISHED" },
+    where: {
+      status: "PUBLISHED",
+      invites: { none: {} },
+      assessment: { status: { not: "ARCHIVED" } },
+    },
     include: {
       assessment: { include: { roleVersion: { include: { role: true } } } },
       tasks: { select: { id: true } },
@@ -133,13 +138,20 @@ export async function papersForTrack(prisma: PrismaClient, trackCode: string) {
     include: {
       assessments: {
         include: {
-          versions: { include: { tasks: true }, orderBy: { version: "desc" } },
+          versions: {
+            include: { tasks: true, invites: { select: { id: true }, take: 1 } },
+            orderBy: { version: "desc" },
+          },
         },
+        orderBy: { name: "asc" },
       },
     },
   });
-  return (roleVersion?.assessments ?? []).filter((paper) =>
-    isStaffPaper(paper.name, trackRoleLabel(track)),
+  return (roleVersion?.assessments ?? []).filter(
+    (paper) =>
+      paper.status !== "ARCHIVED" &&
+      isStaffPaper(paper.name, trackRoleLabel(track)) &&
+      paper.versions.every((version) => version.invites.length === 0),
   );
 }
 
@@ -163,24 +175,53 @@ export async function createNamedPaper(prisma: PrismaClient, trackCode: string, 
       assessmentId: assessment.id,
       version: 1,
       status: "DRAFT",
-      instructions: `Answer the questions for ${name}. Save as you go. Answer keys are not shown.`,
+      instructions:
+        track.parentProfile.trim() ||
+        `Complete the assessment for ${name}. Save as you go. Answer keys are not shown.`,
       aiPolicy: track.aiPolicy || "Follow the permission shown on each task.",
       criticalGates: track.criticalGates,
     },
   });
-  const items = await prisma.bankItem.findMany({ where: { status: "APPROVED" } });
-  const plan = planTrackItems(track, items, new Set());
-  let selected = [...plan.aptitude, ...plan.problemSolving, ...plan.role];
-  if (selected.length === 0) {
-    selected = items.filter((item) => item.module === "ROLE" && item.trackId === track.id);
-  }
-  await writeItemsAsTasks(prisma, version.id, selected);
   return { assessment, version };
+}
+
+export async function ensureAssessmentInvitePapers(prisma: PrismaClient) {
+  await prisma.assessmentTrack.updateMany({
+    where: { status: "ACTIVE", paperKind: { notIn: ["ASSESSMENT", "ROUNDS"] } },
+    data: { paperKind: "ASSESSMENT" },
+  });
+  const tracks = await prisma.assessmentTrack.findMany({
+    where: { status: "ACTIVE" },
+    select: { id: true, code: true, roleName: true, level: true },
+  });
+  for (const track of tracks) {
+    const roleLabel = trackRoleLabel(track);
+    const name = trackAssessmentPaperName(track);
+    const published = await prisma.assessmentVersion.findFirst({
+      where: {
+        status: "PUBLISHED",
+        tasks: { some: {} },
+        invites: { none: {} },
+        assessment: {
+          status: { not: "ARCHIVED" },
+          roleVersion: { role: { name: roleLabel } },
+        },
+      },
+      select: { id: true },
+    });
+    if (!published) {
+      await publishTrackAssessmentPaper(prisma, track.code);
+    }
+  }
 }
 
 export async function publishedPapersForInvite(prisma: PrismaClient) {
   const versions = await prisma.assessmentVersion.findMany({
-    where: { status: "PUBLISHED" },
+    where: {
+      status: "PUBLISHED",
+      invites: { none: {} },
+      assessment: { status: { not: "ARCHIVED" } },
+    },
     include: {
       assessment: { include: { roleVersion: { include: { role: true } } } },
       tasks: { select: { id: true } },
@@ -201,7 +242,61 @@ export async function publishedPapersForInvite(prisma: PrismaClient) {
     const roleBit = roleName === CUSTOM_PAPER_ROLE ? "custom" : roleName;
     return {
       value: version.id,
-      label: `${version.assessment.name} · ${roleBit} · v${version.version} · ${version.tasks.length} questions`,
+      label: `${version.assessment.name} · ${version.tasks.length} tasks`,
+      roleName,
+      durationMin: version.assessment.durationMin,
+      taskCount: version.tasks.length,
     };
   });
+}
+
+export type InviteRoleOption = {
+  code: string;
+  label: string;
+  defaultMin: number;
+  kind: "assessment" | "rounds";
+  assessments: { id: string; label: string; durationMin: number }[];
+};
+
+export function inviteRolesFromLibrary(
+  tracks: { code: string; roleName: string; level: string; durationMin: number; paperKind?: string }[],
+  papers: { value: string; label: string; roleName: string; durationMin: number; taskCount?: number }[],
+): InviteRoleOption[] {
+  const roles: InviteRoleOption[] = tracks.map((track) => {
+    const roleLabel = trackRoleLabel(track);
+    const assessments = papers
+      .filter((paper) => paper.roleName === roleLabel)
+      .sort((a, b) => (b.taskCount ?? 0) - (a.taskCount ?? 0))
+      .map((paper) => ({
+        id: paper.value,
+        label: paper.label,
+        durationMin: paper.durationMin,
+      }));
+    return {
+      code: track.code,
+      label: `${track.roleName} — ${track.level}`,
+      defaultMin: track.durationMin || TEST_DURATION_MIN,
+      kind: track.paperKind === "ROUNDS" ? ("rounds" as const) : ("assessment" as const),
+      assessments: track.paperKind === "ROUNDS" ? [] : assessments,
+    };
+  });
+  const covered = new Set(tracks.map((track) => trackRoleLabel(track)));
+  const leftover = new Map<string, InviteRoleOption>();
+  for (const paper of papers) {
+    if (covered.has(paper.roleName)) continue;
+    const current = leftover.get(paper.roleName);
+    const assessment = { id: paper.value, label: paper.label, durationMin: paper.durationMin };
+    if (current) {
+      current.assessments.push(assessment);
+      continue;
+    }
+    leftover.set(paper.roleName, {
+      code: `paper-role:${paper.roleName}`,
+      label: paper.roleName,
+      defaultMin: paper.durationMin || TEST_DURATION_MIN,
+      kind: "assessment",
+      assessments: [assessment],
+    });
+  }
+  return [...roles, ...leftover.values()];
 }

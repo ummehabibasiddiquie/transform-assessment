@@ -11,7 +11,8 @@ import {
   setCandidateSession,
   setStaffSession,
 } from "@/lib/auth";
-import { assembleTrackPaper } from "@/lib/assemble";
+import { assembleSelectedAssessments, parseTestMinutes, trackRoleLabel } from "@/lib/assemble";
+import { publishedPapersForInvite } from "@/lib/papers";
 import { saveClaudeDraft } from "@/lib/auto-evaluate";
 import { weightedScore } from "@/lib/scoring";
 import { refreshTestScore } from "@/lib/test-score";
@@ -85,29 +86,64 @@ export async function inviteCandidate(formData: FormData) {
 
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const inviteChoice = String(formData.get("inviteChoice") ?? "").trim();
+  const trackCode = String(formData.get("trackCode") ?? "").trim();
+  const durationMin = parseTestMinutes(String(formData.get("durationMin") ?? ""));
+  let assessmentIds = formData.getAll("assessmentId").map((value) => String(value).trim()).filter(Boolean);
+  const randomCount = Number(formData.get("randomCount") ?? "");
   const completeBy = String(formData.get("completeBy") ?? "").trim();
   if (!name || !email) {
     throw new Error("Name and email are required.");
   }
+  if (!trackCode) {
+    throw new Error("Choose a role.");
+  }
+  const chosenTrack = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
+  if (!chosenTrack) throw new Error("Choose a role.");
+  if (chosenTrack.paperKind === "ROUNDS") {
+    const candidate = await prisma.candidate.create({
+      data: { name, email, status: "IN_PROGRESS", trackCode },
+    });
+    await audit({
+      actorId: staff.userId,
+      action: "ADD_ROUNDS_CANDIDATE",
+      entity: "Candidate",
+      entityId: candidate.id,
+      metadata: { email, trackCode },
+    });
+    redirect(`/console/candidates/${candidate.id}`);
+  }
   if (!completeBy) {
     throw new Error("Set the date and time the candidate should complete the test by.");
   }
-  if (!inviteChoice) {
-    throw new Error("Choose a role or a staff paper.");
+  if (!durationMin) {
+    throw new Error("Enter the test duration in minutes.");
   }
 
-  let assessmentVersion =
-    inviteChoice.startsWith("role:")
-      ? await assembleTrackPaper(prisma, inviteChoice.slice(5), email)
-      : inviteChoice.startsWith("paper:")
-        ? await prisma.assessmentVersion.findUnique({
-            where: { id: inviteChoice.slice(6) },
-            include: { tasks: { select: { sourceId: true } } },
-          })
-        : null;
+  if (assessmentIds.length === 0) {
+    const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
+    if (!track) throw new Error("Choose a role.");
+    const papers = (await publishedPapersForInvite(prisma)).filter(
+      (paper) => paper.roleName === trackRoleLabel(track),
+    );
+    if (papers.length === 0) {
+      throw new Error("This role has no ready assessment yet.");
+    }
+    if (!Number.isInteger(randomCount) || randomCount < 1) {
+      throw new Error("Tick the assessments to send, or enter how many to pick at random.");
+    }
+    if (randomCount > papers.length) {
+      throw new Error(`This role has only ${papers.length} ready assessment${papers.length === 1 ? "" : "s"}.`);
+    }
+    const shuffled = [...papers];
+    for (let index = shuffled.length - 1; index > 0; index -= 1) {
+      const swap = Math.floor(Math.random() * (index + 1));
+      [shuffled[index], shuffled[swap]] = [shuffled[swap], shuffled[index]];
+    }
+    assessmentIds = shuffled.slice(0, randomCount).map((paper) => paper.value);
+  }
+  const assessmentVersion = await assembleSelectedAssessments(prisma, assessmentIds, durationMin);
   if (!assessmentVersion || assessmentVersion.status !== "PUBLISHED") {
-    throw new Error("Choose a role with questions in the bank, or a published staff paper.");
+    throw new Error("Choose a published assessment for this role.");
   }
   const tasks =
     "tasks" in assessmentVersion && Array.isArray(assessmentVersion.tasks)
@@ -116,7 +152,7 @@ export async function inviteCandidate(formData: FormData) {
           where: { assessmentVersionId: assessmentVersion.id },
           select: { sourceId: true },
         });
-  if (tasks.length === 0) {
+  if (tasks.length === 0) { 
     throw new Error("That paper has no questions yet.");
   }
   for (const task of tasks) {
@@ -262,7 +298,7 @@ export async function startAttempt(token: string) {
     entityId: attempt.id,
     metadata: { candidateId: invite.candidateId },
   });
-  redirect(`/a/${token}/t/${attempt.currentTaskSequence || 1}`);
+  redirect(`/a/${token}/paper`);
 }
 
 export async function submitAttempt(token: string) {
@@ -286,6 +322,8 @@ export async function submitAttempt(token: string) {
     data: { status: "COMPLETED" },
   });
   await refreshTestScore(prisma, attempt.id);
+  const { generateInterviewFollowUps } = await import("@/lib/interview-setup");
+  await generateInterviewFollowUps(prisma, attempt.id);
   await audit({
     action: "SUBMIT_ATTEMPT",
     entity: "Attempt",
@@ -525,6 +563,8 @@ export async function saveUncertainties(formData: FormData) {
     where: { id: attemptId },
     data: { uncertainties },
   });
+  const { generateInterviewFollowUps } = await import("@/lib/interview-setup");
+  await generateInterviewFollowUps(prisma, attemptId);
   await audit({
     actorId: staff.userId,
     action: "SAVE_UNCERTAINTIES",
@@ -543,10 +583,19 @@ export async function recordDecision(formData: FormData) {
   if (!outcome || !rationale) {
     throw new Error("Choose an outcome and add a short reason.");
   }
+  if (!candidateId) {
+    throw new Error("Choose a candidate.");
+  }
+  if (!attemptId) {
+    const candidate = await prisma.candidate.findUnique({ where: { id: candidateId } });
+    if (!candidate?.trackCode) {
+      throw new Error("This decision needs the candidate’s submitted test.");
+    }
+  }
   await prisma.decision.create({
     data: {
       candidateId,
-      attemptId,
+      attemptId: attemptId || null,
       outcome,
       rationale,
       decidedById: staff.userId,

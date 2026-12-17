@@ -10,6 +10,8 @@ export type CandidateRow = {
   attempts: { testScore: number | null; status: string; recommendation: string | null }[];
   decisions: { outcome: string }[];
   invites: { assessmentVersion: { assessment: { name: string } } }[];
+  roleLabel?: string;
+  currentRound?: string;
 };
 
 export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
@@ -21,6 +23,7 @@ export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
             <th className="px-4 py-3 font-medium">Name</th>
             <th className="px-4 py-3 font-medium">Role applied for</th>
             <th className="px-4 py-3 font-medium">Status</th>
+            <th className="px-4 py-3 font-medium">Current round</th>
             <th className="px-4 py-3 font-medium">Test score</th>
             <th className="px-4 py-3 font-medium">System view</th>
             <th className="px-4 py-3 font-medium">Decision</th>
@@ -30,7 +33,7 @@ export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
         <tbody>
           {candidates.length === 0 ? (
             <tr>
-              <td className="px-4 py-8 text-staff-muted" colSpan={7}>
+              <td className="px-4 py-8 text-staff-muted" colSpan={8}>
                 No candidates match this view.
               </td>
             </tr>
@@ -51,11 +54,14 @@ export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
                     <p className="text-xs text-staff-muted">{candidate.email}</p>
                   </td>
                   <td className="px-4 py-3 text-staff-body">
-                    {candidate.invites[0]?.assessmentVersion.assessment.name ?? "—"}
+                    {candidate.roleLabel ||
+                      candidate.invites[0]?.assessmentVersion.assessment.name ||
+                      "—"}
                   </td>
                   <td className="px-4 py-3 text-staff-body">
                     {candidateStatusLabel(candidate.status)}
                   </td>
+                  <td className="px-4 py-3 text-staff-body">{candidate.currentRound || "—"}</td>
                   <td className="px-4 py-3">
                     {attempt?.testScore != null
                       ? `${attempt.testScore}%`

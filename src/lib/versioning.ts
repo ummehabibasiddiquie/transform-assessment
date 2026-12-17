@@ -43,7 +43,10 @@ export async function cloneAssessmentVersion(
             optionsJson: task.optionsJson,
             competencyName: task.competencyName,
             sourceId: task.sourceId,
+            sourcePaper: task.sourcePaper,
             isGate: task.isGate,
+            unlockAfterMin: task.unlockAfterMin,
+            allowUpload: task.allowUpload,
             key: task.key
               ? {
                   create: {

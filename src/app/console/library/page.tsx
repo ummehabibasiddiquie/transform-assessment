@@ -1,118 +1,168 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireStaff } from "@/lib/access";
-import { importLibraryFile } from "@/lib/library-actions";
+import { addTrack } from "@/lib/library-actions";
+import { deleteRolePaper } from "@/lib/content-actions";
+import { ensureDefaultRoundsForTracks } from "@/lib/interview-setup";
+import { ensureAssessmentInvitePapers, papersForTrack } from "@/lib/papers";
+import { ensureHrExecutiveTracks, ROUNDS_ONLY } from "@/lib/hr-rounds";
+import { ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
+import { parseFileLinks } from "@/lib/briefing-files";
 import { SubmitButton } from "@/components/SubmitButton";
 import { ConfirmForm } from "@/components/ConfirmForm";
 
 export const maxDuration = 60;
 
+const inputClass =
+  "w-full rounded-md border border-staff-line bg-staff-bg px-3 py-2.5 text-staff-strong outline-none focus:border-staff-accent";
+
 export default async function LibraryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ imported?: string; error?: string }>;
+  searchParams: Promise<{ imported?: string; error?: string; saved?: string }>;
 }) {
   await requireStaff("editAssessment");
   const query = await searchParams;
-  const latest = await prisma.libraryImport.findFirst({
-    orderBy: { importedAt: "desc" },
+  await ensureHrExecutiveTracks(prisma);
+  await ensureSysAdminTracks(prisma);
+  await ensureAssessmentInvitePapers(prisma);
+  await ensureHiringProcesses(prisma);
+  const tracks = await prisma.assessmentTrack.findMany({
+    where: { status: "ACTIVE" },
+    orderBy: [{ roleName: "asc" }, { level: "asc" }],
   });
-  const [roleTracks, questions] = await Promise.all([
-    prisma.assessmentTrack.count({ where: { status: "ACTIVE" } }),
-    prisma.bankItem.count({ where: { status: "APPROVED" } }),
-  ]);
+  await ensureDefaultRoundsForTracks(
+    prisma,
+    tracks.map((track) => track.id),
+  );
+  const papersByTrack = Object.fromEntries(
+    await Promise.all(
+      tracks.map(async (track) => [track.code, await papersForTrack(prisma, track.code)] as const),
+    ),
+  );
 
   return (
-    <div className="w-full space-y-8">
+    <div className="w-full max-w-3xl space-y-8">
       <div>
-        <p className="text-xs uppercase tracking-[0.2em] text-staff-muted">Question bank</p>
-        <h1 className="mt-2 font-serif text-4xl text-staff-strong">Content library</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-6 text-staff-body">
-          The uploaded Excel is stored in this system. Staff can open every role’s questions
-          here, download the current library, or upload a replacement file. When you invite a
-          candidate, the paper is built from this bank.
+        <p className="text-xs uppercase tracking-[0.2em] text-staff-muted">Staff</p>
+        <h1 className="mt-2 font-serif text-4xl text-staff-strong">Assessments</h1>
+        <p className="mt-3 text-sm leading-6 text-staff-body">
+          Uploaded assessments are listed here, under the role they belong to.
         </p>
       </div>
 
       {query.error ? <p className="text-sm text-staff-accent">{query.error}</p> : null}
-      {query.imported ? (
-        <p className="text-sm text-staff-muted">Library imported. Open the questions below to review them.</p>
+      {query.saved === "track" ? (
+        <p className="text-sm text-staff-muted">Role saved. Add an assessment for that role next.</p>
+      ) : query.saved ? (
+        <p className="text-sm text-staff-muted">{query.saved === "1" ? "Saved." : query.saved}</p>
       ) : null}
-      <div className="flex flex-wrap gap-3 text-sm">
-        <Link
-          href="/console/library/questions"
-          className="rounded-md bg-staff-accent px-4 py-2 font-medium text-staff-bg"
-        >
-          View questions by role
-        </Link>
-        <a
-          href="/console/library/question-template?role=ALL"
-          className="rounded-md border border-staff-line px-4 py-2 text-staff-strong"
-        >
-          Download current library Excel
-        </a>
-        <Link href="/console/library/configure" className="rounded-md border border-staff-line px-4 py-2 text-staff-strong">
-          Upload or replace from Excel
-        </Link>
-      </div>
 
-      <section className="rounded-lg border border-staff-line p-5">
-        <h2 className="font-serif text-2xl text-staff-strong">Import master workbook</h2>
-        <p className="mt-2 text-sm leading-6 text-staff-body">
-          Use the updated question library Excel (role sheets plus COMMON).
-          Candidates who already have a link keep the paper they were sent.
-        </p>
-        <div className="mt-3 rounded-md border border-staff-accent p-3 text-sm leading-6 text-staff-text">
-          <p className="font-medium text-staff-accent">This replaces the whole library.</p>
-          <p className="mt-1">
-            All roles and questions are reloaded from the file. Any questions added or
-            changed through role Excel uploads are lost. To update only some roles, use{" "}
-            <Link href="/console/library/configure" className="text-staff-accent underline">
-              Add a role and its questions from Excel
-            </Link>{" "}
-            instead.
-          </p>
-        </div>
-        <ConfirmForm
-          action={importLibraryFile}
-          message={
-            "Replace the whole library?\n\nAll roles and questions will be reloaded from this file. Questions added or changed through Excel uploads will be lost.\n\nPapers already sent are not affected.\n\nClick OK to replace everything, or Cancel to stop."
-          }
-          className="mt-4 flex flex-wrap items-center gap-3"
-        >
-          <input
-            type="file"
-            name="file"
-            accept=".xlsx"
-            required
-            className="text-sm text-staff-body"
-          />
-          <SubmitButton
-            pendingText="Importing… this can take up to a minute"
-            className="rounded-md bg-staff-accent px-4 py-2 text-sm font-medium text-staff-bg"
-          >
-            Import library
-          </SubmitButton>
-        </ConfirmForm>
-        {latest ? (
-          <p className="mt-3 text-xs uppercase tracking-[0.14em] break-all text-staff-muted">
-            Last import: {latest.fileName} · {latest.importedAt.toLocaleString()} · {latest.libraryVersion}
-          </p>
+      <section className="space-y-4">
+        {tracks.length === 0 ? (
+          <p className="text-sm text-staff-muted">No roles yet. Add a role below.</p>
         ) : (
-          <p className="mt-3 text-sm text-staff-muted">No library imported yet.</p>
+          tracks.map((track) => {
+            const papers = papersByTrack[track.code] ?? [];
+            const roundsOnly = track.paperKind === ROUNDS_ONLY;
+            return (
+              <article key={track.id} className="space-y-4 rounded-lg border border-staff-line p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-serif text-2xl text-staff-strong">{track.roleName}</h2>
+                    <p className="mt-1 text-sm text-staff-body">{track.level}</p>
+                  </div>
+                  <Link
+                    className="text-sm text-staff-accent"
+                    href={
+                      roundsOnly
+                        ? `/console/library/interview/${track.code}`
+                        : `/console/library/questions/role/${track.code}`
+                    }
+                  >
+                    {roundsOnly ? "Rounds" : "Add assessment"}
+                  </Link>
+                </div>
+                {roundsOnly ? (
+                  <p className="text-sm text-staff-body">
+                    No online test. Add the candidate, then keep each hiring stage on their record.
+                  </p>
+                ) : papers.length === 0 ? (
+                  <p className="text-sm text-staff-muted">No assessment uploaded for this role yet.</p>
+                ) : (
+                  <ul className="space-y-3">
+                    {papers.map((paper) => {
+                      const published = paper.versions.find((item) => item.status === "PUBLISHED");
+                      const draft = paper.versions.find((item) => item.status === "DRAFT");
+                      const working = published ?? draft ?? paper.versions[0];
+                      const ready = Boolean(published && published.tasks.length > 0);
+                      return (
+                        <li key={paper.id} className="rounded-md border border-staff-line p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <p className="font-serif text-xl text-staff-strong">{paper.name}</p>
+                              <p className="mt-1 text-sm text-staff-body">
+                                {working ? `${working.tasks.length} tasks` : "No tasks yet"}
+                                {ready ? " · Ready to send" : " · Not ready yet"}
+                                {paper.hasFile || parseFileLinks(paper.fileLink).length > 0
+                                  ? " · Files to open"
+                                  : " · No files"}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <Link
+                                className="text-sm text-staff-accent"
+                                href={`/console/library/questions/role/${encodeURIComponent(track.code)}?assessment=${paper.id}`}
+                              >
+                                Open
+                              </Link>
+                              <ConfirmForm
+                                action={deleteRolePaper}
+                                message={`Delete ${paper.name}?\n\nThis removes it from ${track.roleName}. Papers already sent to candidates stay as they are.`}
+                              >
+                                <input type="hidden" name="paperId" value={paper.id} />
+                                <input type="hidden" name="trackCode" value={track.code} />
+                                <input type="hidden" name="returnTo" value="/console/library" />
+                                <button className="text-sm text-staff-muted">Delete</button>
+                              </ConfirmForm>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {roundsOnly ? null : (
+                <p className="text-sm">
+                  <Link href={`/console/library/interview/${track.code}`} className="text-staff-accent">
+                    Interview questions
+                  </Link>
+                </p>
+                )}
+              </article>
+            );
+          })
         )}
       </section>
 
-      <section className="grid gap-3 sm:grid-cols-2">
-        <Link className="rounded-lg border border-staff-line p-4 hover:bg-staff-hover" href="/console/library/questions">
-          <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">Roles and levels you can invite</p>
-          <p className="mt-2 font-serif text-3xl text-staff-strong">{roleTracks}</p>
-        </Link>
-        <Link className="rounded-lg border border-staff-line p-4 hover:bg-staff-hover" href="/console/library/questions">
-          <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">Questions in use</p>
-          <p className="mt-2 font-serif text-3xl text-staff-strong">{questions}</p>
-        </Link>
-      </section>
+      <form action={addTrack} className="space-y-3 rounded-lg border border-staff-line p-5">
+        <h2 className="font-serif text-2xl text-staff-strong">Add a role</h2>
+        <p className="text-sm leading-6 text-staff-body">
+          Use this only for a new job. After saving, add assessments on that role.
+        </p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <input name="roleName" required placeholder="Role name, for example Operations Manager" className={inputClass} />
+          <input name="level" required placeholder="Level, for example Experienced" className={inputClass} />
+          <input name="code" required placeholder="Code, for example TR-OM-AI" className={inputClass} />
+          <input type="hidden" name="paperKind" value="ASSESSMENT" />
+        </div>
+        <SubmitButton
+          pendingText="Saving role…"
+          className="rounded-md bg-staff-accent px-4 py-2.5 text-sm font-medium text-staff-bg"
+        >
+          Save role
+        </SubmitButton>
+      </form>
     </div>
   );
 }

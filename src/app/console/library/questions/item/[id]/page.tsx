@@ -24,17 +24,19 @@ export default async function BankQuestionPage({
     include: { track: true },
   });
   if (!item) notFound();
-  const role = item.module === "ROLE" ? (item.track?.code ?? "COMMON") : "COMMON";
+  const role = item.track?.code;
   const back =
     from?.startsWith("/console/assessment")
       ? from
-      : `/console/library/questions/role/${role}`;
+      : role
+        ? `/console/library/questions/role/${role}`
+        : "/console/library";
 
   return (
     <div className="max-w-2xl space-y-8">
       <div>
         <Link href={back} className="text-sm text-staff-accent">
-          Back to {item.track ? `${item.track.roleName} — ${item.track.level}` : "common questions"}
+          Back to {item.track ? `${item.track.roleName} — ${item.track.level}` : "content library"}
         </Link>
         <p className="mt-3 text-xs uppercase tracking-[0.2em] text-staff-muted">{item.sourceId}</p>
         <h1 className="mt-2 font-serif text-4xl text-staff-strong">Edit question</h1>

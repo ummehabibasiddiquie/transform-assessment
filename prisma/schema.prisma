@@ -20,6 +20,7 @@ model User {
   interviews  Interview[]
   decisions   Decision[]
   audits      AuditEvent[]
+  roundAssignments CandidateRoundRecord[] @relation("RoundInterviewer")
 }
 
 model Candidate {
@@ -27,11 +28,14 @@ model Candidate {
   name      String
   email     String
   status    String   @default("INVITED")
+  trackCode String   @default("")
   createdAt DateTime @default(now())
 
-  invites   Invite[]
-  attempts  Attempt[]
-  decisions Decision[]
+  invites      Invite[]
+  attempts     Attempt[]
+  decisions    Decision[]
+  roundRecords CandidateRoundRecord[]
+  files        CandidateFile[]
 }
 
 model Role {
@@ -72,9 +76,14 @@ model Assessment {
   roleVersionId String
   name          String
   durationMin   Int
+  briefingFile  String @default("") @db.Text
+  hasFile       Boolean @default(false)
+  fileLink      String @default("") @db.Text
+  templateLink  String @default("") @db.Text
   status        String @default("PUBLISHED")
   roleVersion   RoleVersion @relation(fields: [roleVersionId], references: [id])
   versions      AssessmentVersion[]
+  candidateFiles CandidateFile[]
 }
 
 model AssessmentVersion {
@@ -109,7 +118,10 @@ model Task {
   optionsJson         String  @default(dbgenerated("('[]')")) @db.Text
   competencyName      String  @default("")
   sourceId            String  @default("")
+  sourcePaper         String  @default("")
   isGate              Boolean @default(false)
+  unlockAfterMin      Int?
+  allowUpload         Boolean @default(false)
   assessmentVersion   AssessmentVersion @relation(fields: [assessmentVersionId], references: [id])
   responses           Response[]
   key                 TaskKey?
@@ -149,6 +161,8 @@ model Attempt {
   suggestions         AiSuggestion[]
   gateReviews         GateReview[]
   taskMarks           TaskMark[]
+  followUps           InterviewFollowUp[]
+  files               CandidateFile[]
 }
 
 model Response {
@@ -194,13 +208,14 @@ model Interview {
 model Decision {
   id          String   @id @default(cuid())
   candidateId String
-  attemptId   String
+  attemptId   String?
   outcome     String
+  legacyOutcome String @default("")
   rationale   String @db.Text
   decidedById String
   createdAt   DateTime @default(now())
   candidate   Candidate @relation(fields: [candidateId], references: [id])
-  attempt     Attempt   @relation(fields: [attemptId], references: [id])
+  attempt     Attempt?  @relation(fields: [attemptId], references: [id])
   decidedBy   User      @relation(fields: [decidedById], references: [id])
 }
 
@@ -316,8 +331,126 @@ model AssessmentTrack {
   aiPolicy         String     @default(dbgenerated("('')")) @db.Text
   criticalGates    String     @default(dbgenerated("('')")) @db.Text
   durationMin      Int        @default(60)
+  paperKind        String     @default("ASSESSMENT")
+  onlinePaper      Boolean    @default(true)
+  description      String     @default(dbgenerated("('')")) @db.Text
+  briefingFile     String     @default("") @db.Text
   status           String     @default("ACTIVE")
   items            BankItem[]
+  interviewRounds  InterviewRound[]
+  followUpQuestions FollowUpQuestion[]
+}
+
+model InterviewRound {
+  id        String   @id @default(cuid())
+  trackId   String
+  sortOrder Int
+  name      String
+  purpose   String   @default("") @db.Text
+  kind      String   @default("GENERAL")
+  durationMin Int?
+  guidance  String   @default(dbgenerated("('')")) @db.Text
+  track     AssessmentTrack @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  questions InterviewQuestion[]
+  records   CandidateRoundRecord[]
+  criteria  RoundCriterion[]
+  followUpQuestions FollowUpQuestion[]
+
+  @@unique([trackId, sortOrder])
+}
+
+model CandidateRoundRecord {
+  id          String   @id @default(cuid())
+  candidateId String
+  roundId     String
+  notes       String   @default(dbgenerated("('')")) @db.Text
+  dataJson    String   @default(dbgenerated("('{}')")) @db.MediumText
+  outcome     String   @default("")
+  rating      Int?
+  interviewerId String?
+  interviewerName String @default("")
+  recordedAt  DateTime?
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+  candidate   Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  round       InterviewRound @relation(fields: [roundId], references: [id])
+  interviewer User? @relation("RoundInterviewer", fields: [interviewerId], references: [id])
+  criterionScores RoundCriterionScore[]
+
+  @@unique([candidateId, roundId])
+}
+
+model InterviewQuestion {
+  id        String @id @default(cuid())
+  roundId   String
+  prompt    String @db.Text
+  skillTag  String @default("")
+  sortOrder Int    @default(1)
+  round     InterviewRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+}
+
+model RoundCriterion {
+  id        String @id @default(cuid())
+  roundId   String
+  name      String
+  label     String @db.Text
+  maxScore  Float?
+  guidance  String @default(dbgenerated("('')")) @db.Text
+  skillTag  String @default("")
+  sortOrder Int    @default(1)
+  round     InterviewRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  scores    RoundCriterionScore[]
+
+  @@unique([roundId, name])
+}
+
+model RoundCriterionScore {
+  id          String @id @default(cuid())
+  recordId    String
+  criterionId String
+  score       Float?
+  record      CandidateRoundRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  criterion   RoundCriterion @relation(fields: [criterionId], references: [id], onDelete: Cascade)
+
+  @@unique([recordId, criterionId])
+}
+
+model FollowUpQuestion {
+  id        String @id @default(cuid())
+  trackId   String
+  roundId   String?
+  skillTag  String @default("")
+  prompt    String @db.Text
+  sortOrder Int    @default(1)
+  source    String @default("PACKAGE")
+  track     AssessmentTrack @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  round     InterviewRound? @relation(fields: [roundId], references: [id], onDelete: SetNull)
+}
+
+model CandidateFile {
+  id           String   @id @default(cuid())
+  candidateId  String
+  attemptId    String?
+  assessmentId String?
+  templateUrl  String   @default("") @db.Text
+  driveFileId  String   @default("")
+  fileUrl      String   @default("") @db.Text
+  fileName     String   @default("")
+  access       String   @default("EDIT")
+  createdAt    DateTime @default(now())
+  lockedAt     DateTime?
+  candidate    Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  attempt      Attempt?  @relation(fields: [attemptId], references: [id], onDelete: SetNull)
+  assessment   Assessment? @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+}
+
+model InterviewFollowUp {
+  id        String   @id @default(cuid())
+  attemptId String
+  prompt    String   @db.Text
+  source    String
+  createdAt DateTime @default(now())
+  attempt   Attempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
 }
 
 model BankItem {
@@ -339,6 +472,8 @@ model BankItem {
   searchAllowed   Boolean          @default(false)
   equivalentGroup String           @default("")
   isGate          Boolean          @default(false)
+  unlockAfterMin  Int?
+  allowUpload     Boolean          @default(false)
   status          String           @default("APPROVED")
   bank            String           @default("")
   track           AssessmentTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)

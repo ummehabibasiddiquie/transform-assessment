@@ -133,3 +133,232 @@ button {
 .btn-accent:hover {
   color: var(--paper);
 }
+
+.paper-progress {
+  padding-bottom: 0.2rem;
+}
+
+.paper-progress-track {
+  margin-top: 0.85rem;
+  height: 0.42rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 70%, white);
+}
+
+.paper-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--forest);
+  transition: width 180ms ease;
+}
+
+.paper-briefing,
+.paper-files,
+.paper-submit {
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--paper-2) 72%, white);
+  padding: 1.15rem 1.2rem;
+}
+
+.paper-file-link {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fffdf8;
+  padding: 0.4rem 0.85rem;
+  color: var(--forest);
+  text-decoration: none;
+}
+
+.paper-file-link:hover {
+  border-color: var(--forest);
+}
+
+.paper-task {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: #fffdf8;
+  box-shadow: 0 12px 28px rgba(28, 36, 24, 0.05);
+}
+
+.paper-task.is-started {
+  border-color: color-mix(in srgb, var(--forest) 35%, var(--line));
+}
+
+.paper-task-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.9rem;
+  padding: 1.05rem 1.2rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 80%, white);
+  background: linear-gradient(180deg, #f7f1e4, #fffdf8);
+}
+
+.paper-task-index {
+  display: grid;
+  width: 2.35rem;
+  height: 2.35rem;
+  flex: none;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--forest);
+  color: var(--paper);
+  font-family: var(--font-fraunces), serif;
+  font-size: 1.05rem;
+}
+
+.paper-save {
+  flex: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok) 12%, white);
+  padding: 0.2rem 0.55rem;
+  color: var(--ok);
+  font-size: 0.75rem;
+}
+
+.paper-answer {
+  border-radius: 0.85rem;
+  background: color-mix(in srgb, var(--paper) 55%, white);
+  padding: 0.9rem 0.95rem 1rem;
+}
+
+.paper-answer label,
+.paper-answer fieldset {
+  margin-top: 0;
+}
+
+.paper-answer textarea,
+.paper-answer input[type="text"],
+.paper-answer input:not([type]),
+.paper-answer input[inputmode="decimal"],
+.paper-answer select {
+  width: 100%;
+  border: 1px solid #cbbda8;
+  border-radius: 0.7rem;
+  background: #fff;
+  padding: 0.75rem 0.85rem;
+  line-height: 1.6;
+  outline: none;
+}
+
+.paper-answer textarea {
+  min-height: 11rem;
+  resize: vertical;
+}
+
+.paper-answer textarea:focus,
+.paper-answer input:focus,
+.paper-answer select:focus {
+  border-color: var(--clay);
+  box-shadow: 0 0 0 4px rgba(180, 74, 42, 0.12);
+}
+
+.briefing-html {
+  max-width: 100%;
+  min-width: 0;
+  color: inherit;
+  font-size: 0.95rem;
+  line-height: 1.7;
+}
+
+.briefing-html h3 {
+  margin: 1.15rem 0 0.45rem;
+  font-family: var(--font-fraunces), serif;
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: inherit;
+}
+
+.briefing-html h3:first-child {
+  margin-top: 0.35rem;
+}
+
+.briefing-html p {
+  margin: 0.55rem 0;
+}
+
+.briefing-html ul,
+.briefing-html ol {
+  margin: 0.45rem 0 0.8rem;
+  padding-left: 1.25rem;
+}
+
+.briefing-html ul {
+  list-style: disc;
+}
+
+.briefing-html ol {
+  list-style: decimal;
+}
+
+.briefing-html li + li {
+  margin-top: 0.25rem;
+}
+
+.briefing-html .briefing-table {
+  max-width: 100%;
+  margin: 0.7rem 0 0.4rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.briefing-html table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.briefing-html th,
+.briefing-html td {
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  padding: 0.45rem 0.55rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+@media (max-width: 40rem) {
+  .briefing-html .briefing-table {
+    overflow-x: visible;
+  }
+
+  .briefing-html table,
+  .briefing-html tbody,
+  .briefing-html tr,
+  .briefing-html th,
+  .briefing-html td {
+    display: block;
+    width: 100%;
+  }
+
+  .briefing-html tr {
+    margin-bottom: 0.55rem;
+    border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  }
+
+  .briefing-html th,
+  .briefing-html td {
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    padding: 0.35rem 0.55rem;
+  }
+
+  .briefing-html th {
+    width: auto;
+    background: color-mix(in srgb, currentColor 6%, transparent);
+  }
+
+  .briefing-html tr td:last-child {
+    border-bottom: 0;
+  }
+}
+
+.briefing-html th {
+  width: 2.4rem;
+  font-weight: 600;
+  white-space: nowrap;
+}

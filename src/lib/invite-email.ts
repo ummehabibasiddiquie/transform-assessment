@@ -82,8 +82,6 @@ export function inviteEmailText(fields: InviteEmailFields) {
     "",
     `If you face any technical issues or have any questions, please feel free to reach out to us at ${HR_CONTACT_EMAIL} or ${HR_CONTACT_PHONE}. We are happy to help.`,
     "",
-    `Please do not reply to this email, and do not send queries to the address this message was sent from. Contact us only at ${HR_CONTACT_EMAIL} or ${HR_CONTACT_PHONE}.`,
-    "",
     "We wish you all the very best and look forward to your submission.",
     "",
     "--",
@@ -115,7 +113,6 @@ A few things to keep in mind:<br />
 &bull;&nbsp;Ensure you have a stable internet connection and a quiet environment.<br />
 &bull;&nbsp;The test duration is approximately ${duration}, so please set aside enough uninterrupted time.<br /><br />
 If you face any technical issues or have any questions, please feel free to reach out to us at <a href="mailto:${HR_CONTACT_EMAIL}" style="${link}">${HR_CONTACT_EMAIL}</a> or ${HR_CONTACT_PHONE}. We are happy to help.<br /><br />
-Please do not reply to this email, and do not send queries to the address this message was sent from. Contact us only at <a href="mailto:${HR_CONTACT_EMAIL}" style="${link}">${HR_CONTACT_EMAIL}</a> or ${HR_CONTACT_PHONE}.<br /><br />
 We wish you all the very best and look forward to your submission.<br /><br />
 Regards,<br />
 HR Team

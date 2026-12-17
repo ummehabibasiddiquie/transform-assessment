@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { customizeCandidatePaper, deleteTask } from "@/lib/content-actions";
 import { requireStaff } from "@/lib/access";
 import { can } from "@/lib/permissions";
+import { BriefingHtml } from "@/components/BriefingHtml";
 
 export default async function CandidateTasksPage({
   params,
@@ -50,6 +51,13 @@ export default async function CandidateTasksPage({
         </p>
       </div>
 
+      {version?.instructions.trim() ? (
+        <section className="rounded-lg border border-staff-line p-5">
+          <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">Assessment briefing</p>
+          <BriefingHtml text={version.instructions} className="mt-2 text-staff-body" />
+        </section>
+      ) : null}
+
       {version ? (
         <p className="text-sm text-staff-muted">
           Paper version {version.version} · {version.status.toLowerCase()}
@@ -88,8 +96,18 @@ export default async function CandidateTasksPage({
       ) : null}
 
       <section className="space-y-4">
-        {version?.tasks.map((task) => (
+        {version?.tasks.map((task, index) => {
+          const previousPaper = index > 0 ? version.tasks[index - 1]?.sourcePaper?.trim() : "";
+          const paper = task.sourcePaper?.trim() ?? "";
+          const showPaper =
+            Boolean(paper) &&
+            paper !== previousPaper &&
+            version.tasks.some((item) => item.sourcePaper.trim() && item.sourcePaper.trim() !== paper);
+          return (
           <article key={task.id} className="rounded-lg border border-staff-line p-5">
+            {showPaper ? (
+              <p className="mb-2 text-xs uppercase tracking-[0.16em] text-staff-muted">{paper}</p>
+            ) : null}
             <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
               Task {task.sequence} · {task.family}
             </p>
@@ -113,7 +131,8 @@ export default async function CandidateTasksPage({
               </div>
             ) : null}
           </article>
-        ))}
+          );
+        })}
       </section>
     </div>
   );

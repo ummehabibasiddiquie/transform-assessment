@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getCandidateSession } from "@/lib/auth";
+import { isTaskLocked } from "@/lib/task-unlock";
 
 export async function POST(request: Request) {
   const session = await getCandidateSession();
@@ -30,10 +31,13 @@ export async function POST(request: Request) {
       id: body.taskId,
       assessmentVersionId: attempt.assessmentVersionId,
     },
-    select: { id: true },
+    select: { id: true, unlockAfterMin: true },
   });
   if (!task) {
     return NextResponse.json({ error: "That task is not on this paper." }, { status: 403 });
+  }
+  if (isTaskLocked(attempt.startedAt, task.unlockAfterMin)) {
+    return NextResponse.json({ error: "This part is not open yet." }, { status: 403 });
   }
 
   await prisma.response.upsert({

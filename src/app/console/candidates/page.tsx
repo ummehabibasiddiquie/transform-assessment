@@ -3,6 +3,10 @@ import { prisma } from "@/lib/db";
 import { CandidateTable } from "@/components/CandidateTable";
 import { requireStaff } from "@/lib/access";
 import { can } from "@/lib/permissions";
+import { ensureHrExecutiveTracks, trackLabel } from "@/lib/hr-rounds";
+import { currentRoundLabel, trackForCandidate } from "@/lib/round-pipeline";
+import { ensureDefaultRounds } from "@/lib/interview-setup";
+import { ensureHiringProcess, ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
 
 export default async function CandidatesPage({
   searchParams,
@@ -10,31 +14,44 @@ export default async function CandidatesPage({
   searchParams: Promise<{ q?: string; status?: string }>;
 }) {
   const staff = await requireStaff("viewCandidates");
+  await ensureHrExecutiveTracks(prisma);
+  await ensureSysAdminTracks(prisma);
+  await ensureHiringProcesses(prisma);
   const { q = "", status = "" } = await searchParams;
+  const tracks = await prisma.assessmentTrack.findMany({
+    select: { code: true, roleName: true, level: true },
+  });
   const evaluator = staff.role === "EVALUATOR";
   const submittedStatuses = ["COMPLETED", "REVIEWED", "DECIDED"];
   const statusFilter =
     evaluator && !submittedStatuses.includes(status) ? "" : status;
   const candidates = await prisma.candidate.findMany({
     where: {
-      ...(evaluator
-        ? { status: statusFilter || { in: submittedStatuses } }
-        : statusFilter
-          ? { status: statusFilter }
-          : {}),
-      ...(q
-        ? {
-            OR: [
-              { name: { contains: q } },
-              { email: { contains: q } },
-              {
-                invites: {
-                  some: { assessmentVersion: { assessment: { name: { contains: q } } } },
+      AND: [
+        evaluator
+          ? {
+              OR: [
+                { status: statusFilter || { in: submittedStatuses } },
+                { roundRecords: { some: { interviewerId: staff.userId } } },
+              ],
+            }
+          : statusFilter
+            ? { status: statusFilter }
+            : {},
+        q
+          ? {
+              OR: [
+                { name: { contains: q } },
+                { email: { contains: q } },
+                {
+                  invites: {
+                    some: { assessmentVersion: { assessment: { name: { contains: q } } } },
+                  },
                 },
-              },
-            ],
-          }
-        : {}),
+              ],
+            }
+          : {},
+      ],
     },
     orderBy: { createdAt: "desc" },
     include: {
@@ -43,10 +60,44 @@ export default async function CandidatesPage({
       invites: {
         orderBy: { createdAt: "desc" },
         take: 1,
-        select: { assessmentVersion: { select: { assessment: { select: { name: true } } } } },
+        select: {
+          assessmentVersion: {
+            select: {
+              assessment: {
+                select: {
+                  name: true,
+                  roleVersion: { select: { role: { select: { name: true } } } },
+                },
+              },
+            },
+          },
+        },
       },
+      roundRecords: { select: { roundId: true, outcome: true } },
     },
   });
+  const roundRows = await Promise.all(
+    candidates.map(async (candidate) => {
+      const track = await trackForCandidate(prisma, candidate);
+      if (!track) return [candidate.id, "—"] as const;
+      await ensureHiringProcess(prisma, track);
+      await ensureDefaultRounds(prisma, track.id);
+      const rounds = await prisma.interviewRound.findMany({
+        where: { trackId: track.id },
+        orderBy: { sortOrder: "asc" },
+        select: { id: true, name: true, sortOrder: true },
+      });
+      const ready =
+        candidate.status === "DECIDED" ||
+        candidate.attempts[0]?.status === "SUBMITTED" ||
+        track.paperKind === "ROUNDS";
+      return [
+        candidate.id,
+        ready ? currentRoundLabel(rounds, candidate.roundRecords, candidate.status === "DECIDED") : "—",
+      ] as const;
+    }),
+  );
+  const currentRounds = Object.fromEntries(roundRows);
 
   return (
     <div className="space-y-8">
@@ -99,7 +150,16 @@ export default async function CandidatesPage({
       </form>
 
       <p className="text-sm text-staff-muted">{candidates.length} people</p>
-      <CandidateTable candidates={candidates} />
+      <CandidateTable
+        candidates={candidates.map((candidate) => {
+          const track = tracks.find((item) => item.code === candidate.trackCode);
+          return {
+            ...candidate,
+            roleLabel: track ? trackLabel(track) : undefined,
+            currentRound: currentRounds[candidate.id],
+          };
+        })}
+      />
     </div>
   );
 }

@@ -19,7 +19,7 @@ export default async function NewRoleQuestionPage({
     ? await prisma.assessmentTrack.findUnique({ where: { code: roleCode } })
     : null;
   if (!track) notFound();
-  const returnTo = `/console/assessment?role=${encodeURIComponent(track.code)}`;
+  const returnTo = `/console/library/questions/role/${encodeURIComponent(track.code)}`;
 
   return (
     <div className="max-w-2xl">

@@ -6,6 +6,9 @@ import { parseJson } from "@/lib/json";
 import { permissionText } from "@/lib/question-shape";
 import type { PracticalTaskView } from "@/lib/practical-task";
 import { ResourceFields, TaskForm, type ResourceLog } from "@/components/TaskForm";
+import { TaskFileUpload, type UploadedFile } from "@/components/TaskFileUpload";
+import { taskOnlyMaterial } from "@/lib/briefing-text";
+import { BriefingHtml } from "@/components/BriefingHtml";
 
 type Task = {
   id: string;
@@ -20,6 +23,7 @@ type Task = {
   responseType?: string;
   optionsJson?: string;
   module?: string;
+  allowUpload?: boolean;
 };
 
 export function TaskWorkspace({
@@ -30,6 +34,7 @@ export function TaskWorkspace({
   initialLog,
   previousLearnJson,
   practical,
+  briefing,
 }: {
   token: string;
   task: Task;
@@ -38,6 +43,7 @@ export function TaskWorkspace({
   initialLog: string;
   previousLearnJson?: string | null;
   practical?: PracticalTaskView | null;
+  briefing?: string;
 }) {
   const [content, setContent] = useState<Record<string, unknown>>(
     parseJson(initialContent, {}),
@@ -87,6 +93,7 @@ export function TaskWorkspace({
       ? `/a/${token}/t/${task.sequence + 1}`
       : `/a/${token}/review`;
   const previous = task.sequence > 1 ? `/a/${token}/t/${task.sequence - 1}` : `/a/${token}`;
+  const situation = taskOnlyMaterial(briefing ?? "", task.referenceMaterial);
 
   return (
     <div className="mx-auto max-w-3xl px-5 py-8 lg:py-12">
@@ -104,6 +111,20 @@ export function TaskWorkspace({
       <p className="mt-4 rounded-md border border-line bg-paper-2 px-4 py-3 text-sm leading-6">
         {permissionText(task.aiAllowed, task.searchAllowed ?? task.aiAllowed)}
       </p>
+      {briefing?.trim() ? (
+        <details className="mt-6 rounded-md border border-line bg-paper-2 px-4 py-3">
+          <summary className="cursor-pointer text-xs uppercase tracking-[0.16em] text-ink-soft">
+            Assessment briefing
+          </summary>
+          <BriefingHtml text={briefing} className="mt-2" />
+        </details>
+      ) : null}
+      {situation ? (
+        <div className="mt-6 rounded-md border border-line bg-paper-2 px-4 py-3">
+          <p className="text-xs uppercase tracking-[0.16em] text-ink-soft">Situation and data</p>
+          <p className="mt-2 whitespace-pre-wrap text-sm leading-7">{situation}</p>
+        </div>
+      ) : null}
       {practical ? null : (
         <p className="mt-6 whitespace-pre-wrap text-base leading-7">{task.instructions}</p>
       )}
@@ -115,6 +136,13 @@ export function TaskWorkspace({
           previousLearn={previousLearn}
           practical={practical}
         />
+        {task.allowUpload ? (
+          <TaskFileUpload
+            taskId={task.id}
+            files={Array.isArray(content.files) ? (content.files as UploadedFile[]) : []}
+            onChange={(files) => updateContent((current) => ({ ...current, files }))}
+          />
+        ) : null}
         {task.aiAllowed || task.searchAllowed ? (
           <ResourceFields log={log} setLog={updateLog} />
         ) : null}
@@ -138,7 +166,7 @@ function partLabel(task: { module?: string; family: string }) {
   if (task.module === "COMMON_APTITUDE") return "Part 1 · Aptitude";
   if (task.module === "COMMON_PROBLEM_SOLVING") return "Part 2 · Problem solving";
   if (task.module === "ROLE" && (task.family === "Q" || task.family === "CUSTOM")) {
-    return "Part 3 · Role task";
+    return "Assessment task";
   }
   return "";
 }
