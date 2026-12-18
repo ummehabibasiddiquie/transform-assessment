@@ -276,8 +276,8 @@ export function inviteRolesFromLibrary(
       code: track.code,
       label: `${track.roleName} — ${track.level}`,
       defaultMin: track.durationMin || TEST_DURATION_MIN,
-      kind: track.paperKind === "ROUNDS" ? ("rounds" as const) : ("assessment" as const),
-      assessments: track.paperKind === "ROUNDS" ? [] : assessments,
+      kind: "assessment" as const,
+      assessments,
     };
   });
   const covered = new Set(tracks.map((track) => trackRoleLabel(track)));

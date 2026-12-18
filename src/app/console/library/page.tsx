@@ -5,7 +5,7 @@ import { addTrack } from "@/lib/library-actions";
 import { deleteRolePaper } from "@/lib/content-actions";
 import { ensureDefaultRoundsForTracks } from "@/lib/interview-setup";
 import { ensureAssessmentInvitePapers, papersForTrack } from "@/lib/papers";
-import { ensureHrExecutiveTracks, ROUNDS_ONLY } from "@/lib/hr-rounds";
+import { ensureHrExecutiveTracks } from "@/lib/hr-rounds";
 import { ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
 import { parseFileLinks } from "@/lib/briefing-files";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -40,6 +40,14 @@ export default async function LibraryPage({
       tracks.map(async (track) => [track.code, await papersForTrack(prisma, track.code)] as const),
     ),
   );
+  const roundCounts = Object.fromEntries(
+    (
+      await prisma.interviewRound.groupBy({
+        by: ["trackId"],
+        _count: { _all: true },
+      })
+    ).map((row) => [row.trackId, row._count._all]),
+  );
 
   return (
     <div className="w-full max-w-3xl space-y-8">
@@ -47,7 +55,9 @@ export default async function LibraryPage({
         <p className="text-xs uppercase tracking-[0.2em] text-staff-muted">Staff</p>
         <h1 className="mt-2 font-serif text-4xl text-staff-strong">Assessments</h1>
         <p className="mt-3 text-sm leading-6 text-staff-body">
-          Uploaded assessments are listed here, under the role they belong to.
+          Every role can have an online assessment and interview rounds. Any staff member can add
+          either one. A role does not have to choose only one, and it does not need a prepared
+          description first.
         </p>
       </div>
 
@@ -64,7 +74,7 @@ export default async function LibraryPage({
         ) : (
           tracks.map((track) => {
             const papers = papersByTrack[track.code] ?? [];
-            const roundsOnly = track.paperKind === ROUNDS_ONLY;
+            const roundCount = roundCounts[track.id] ?? 0;
             return (
               <article key={track.id} className="space-y-4 rounded-lg border border-staff-line p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -72,22 +82,28 @@ export default async function LibraryPage({
                     <h2 className="font-serif text-2xl text-staff-strong">{track.roleName}</h2>
                     <p className="mt-1 text-sm text-staff-body">{track.level}</p>
                   </div>
-                  <Link
-                    className="text-sm text-staff-accent"
-                    href={
-                      roundsOnly
-                        ? `/console/library/interview/${track.code}`
-                        : `/console/library/questions/role/${track.code}`
-                    }
-                  >
-                    {roundsOnly ? "Rounds" : "Add assessment"}
-                  </Link>
+                  <div className="flex flex-wrap gap-4">
+                    <Link
+                      className="text-sm text-staff-accent"
+                      href={`/console/library/questions/role/${track.code}`}
+                    >
+                      Add assessment
+                    </Link>
+                    <Link
+                      className="text-sm text-staff-accent"
+                      href={`/console/library/interview/${track.code}`}
+                    >
+                      Rounds
+                    </Link>
+                  </div>
                 </div>
-                {roundsOnly ? (
-                  <p className="text-sm text-staff-body">
-                    No online test. Add the candidate, then keep each hiring stage on their record.
-                  </p>
-                ) : papers.length === 0 ? (
+                <p className="text-sm text-staff-body">
+                  {roundCount === 0
+                    ? "No rounds yet."
+                    : `${roundCount} ${roundCount === 1 ? "round" : "rounds"}.`}{" "}
+                  Open Rounds to rename them or add another.
+                </p>
+                {papers.length === 0 ? (
                   <p className="text-sm text-staff-muted">No assessment uploaded for this role yet.</p>
                 ) : (
                   <ul className="space-y-3">
@@ -132,13 +148,6 @@ export default async function LibraryPage({
                     })}
                   </ul>
                 )}
-                {roundsOnly ? null : (
-                <p className="text-sm">
-                  <Link href={`/console/library/interview/${track.code}`} className="text-staff-accent">
-                    Interview questions
-                  </Link>
-                </p>
-                )}
               </article>
             );
           })
@@ -148,7 +157,7 @@ export default async function LibraryPage({
       <form action={addTrack} className="space-y-3 rounded-lg border border-staff-line p-5">
         <h2 className="font-serif text-2xl text-staff-strong">Add a role</h2>
         <p className="text-sm leading-6 text-staff-body">
-          Use this only for a new job. After saving, add assessments on that role.
+          Use this for a new job. After saving, add an assessment, rounds, or both.
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           <input name="roleName" required placeholder="Role name, for example Operations Manager" className={inputClass} />

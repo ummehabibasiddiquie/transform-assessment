@@ -99,7 +99,8 @@ export async function inviteCandidate(formData: FormData) {
   }
   const chosenTrack = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
   if (!chosenTrack) throw new Error("Choose a role.");
-  if (chosenTrack.paperKind === "ROUNDS") {
+  const inviteKind = String(formData.get("inviteKind") ?? "assessment");
+  if (inviteKind === "rounds") {
     const candidate = await prisma.candidate.create({
       data: { name, email, status: "IN_PROGRESS", trackCode },
     });
@@ -245,6 +246,10 @@ async function sendInviteMail({
       subject: inviteEmailSubject(fields.roleName),
       text: inviteEmailText(fields),
       html: inviteEmailHtml(fields),
+    });
+    await prisma.invite.update({
+      where: { id: invite.id },
+      data: { emailSentAt: new Date() },
     });
     return { status: "sent" as const };
   } catch (error) {

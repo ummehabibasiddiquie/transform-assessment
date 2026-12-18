@@ -16,7 +16,11 @@ export default async function ConsoleHome() {
         invites: {
           orderBy: { createdAt: "desc" },
           take: 1,
-          select: { assessmentVersion: { select: { assessment: { select: { name: true } } } } },
+          select: {
+            createdAt: true,
+            emailSentAt: true,
+            assessmentVersion: { select: { assessment: { select: { name: true } } } },
+          },
         },
       },
     }),

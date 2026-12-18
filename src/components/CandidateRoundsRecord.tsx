@@ -12,6 +12,7 @@ import {
 } from "@/lib/hr-rounds";
 import { processForTrack, stageForRound } from "@/lib/hiring-process";
 import { RoundProcessFields } from "@/components/RoundProcessFields";
+import { formatIndiaDateTime } from "@/lib/dates";
 import { recommendationLabel } from "@/lib/scoring";
 import { can } from "@/lib/permissions";
 import type { StaffSession } from "@/lib/auth";
@@ -49,7 +50,7 @@ export function CandidateRoundsRecord({
   saved,
   error,
 }: {
-  candidate: { id: string; name: string; email: string; status: string };
+  candidate: { id: string; name: string; email: string; status: string; createdAt: Date };
   track: { code: string; roleName: string; level: string };
   rounds: Round[];
   records: RecordRow[];
@@ -72,8 +73,8 @@ export function CandidateRoundsRecord({
         <h1 className="mt-2 font-serif text-4xl text-staff-strong">{candidate.name}</h1>
         <p className="mt-2 text-base text-staff-accent">Role: {trackLabel(track)}</p>
         <p className="mt-2 text-sm text-staff-body">
-          {candidate.email} · No online test. Keep each hiring stage on this record, in the order on
-          this page.
+          {candidate.email} · Added {formatIndiaDateTime(candidate.createdAt)} · No online test.
+          Keep each hiring stage on this record, in the order on this page.
         </p>
         {processForTrack(track.code) ? (
           <p className="mt-2 text-sm text-staff-muted">

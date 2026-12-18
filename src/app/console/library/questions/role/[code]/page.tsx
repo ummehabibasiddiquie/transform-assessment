@@ -27,25 +27,6 @@ export default async function RoleQuestionsPage({
 
   const track = await prisma.assessmentTrack.findUnique({ where: { code } });
   if (!track) notFound();
-  if (track.paperKind === "ROUNDS") {
-    return (
-      <div className="w-full max-w-3xl space-y-4">
-        <Link href="/console/library" className="text-sm text-staff-accent">
-          All assessments
-        </Link>
-        <h1 className="font-serif text-4xl text-staff-strong">{track.roleName}</h1>
-        <p className="text-sm leading-6 text-staff-body">
-          {track.level}. This role has no online test. Keep each candidate’s interview round and
-          later rounds on their candidate record.
-        </p>
-        <p className="text-sm">
-          <Link href={`/console/library/interview/${track.code}`} className="text-staff-accent">
-            Rounds for this role
-          </Link>
-        </p>
-      </div>
-    );
-  }
 
   const papers = await papersForTrack(prisma, code);
   const selected = assessment
@@ -73,7 +54,7 @@ export default async function RoleQuestionsPage({
         </Link>
         <h1 className="mt-3 font-serif text-4xl text-staff-strong">{track.roleName}</h1>
         <p className="mt-2 text-sm text-staff-body">
-          {track.level}. Assessments on this role stay separate. Add or delete them here.
+          {track.level}. Add an online assessment here. Any staff member can do this for any role.
         </p>
         {error ? <p className="mt-2 text-sm text-staff-accent">{error}</p> : null}
         {saved === "track" ? (
@@ -242,7 +223,7 @@ export default async function RoleQuestionsPage({
 
       <p className="text-sm">
         <Link href={`/console/library/interview/${code}`} className="text-staff-accent">
-          Interview questions for this role
+          Rounds for this role
         </Link>
       </p>
     </div>

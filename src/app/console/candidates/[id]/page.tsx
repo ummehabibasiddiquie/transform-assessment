@@ -40,11 +40,12 @@ import {
   generateInterviewFollowUps,
 } from "@/lib/interview-setup";
 import { addCandidateFollowUp, deleteCandidateFollowUp } from "@/lib/interview-actions";
-import { ensureHrExecutiveTracks, ROUNDS_ONLY } from "@/lib/hr-rounds";
+import { ensureHrExecutiveTracks } from "@/lib/hr-rounds";
 import { ensureHiringProcess, ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
 import { CandidateRoundsRecord } from "@/components/CandidateRoundsRecord";
 import { CandidateRoundPipeline } from "@/components/CandidateRoundPipeline";
 import { trackForCandidate } from "@/lib/round-pipeline";
+import { formatIndiaDateTime } from "@/lib/dates";
 
 export const maxDuration = 60;
 
@@ -194,9 +195,9 @@ export default async function CandidateDetailPage({
   });
   if (!candidate) notFound();
 
-  if (candidate.trackCode) {
+  if (!candidate.invites[0] && candidate.trackCode) {
     const track = await prisma.assessmentTrack.findUnique({ where: { code: candidate.trackCode } });
-    if (track?.paperKind === ROUNDS_ONLY) {
+    if (track) {
       await ensureHiringProcess(prisma, track);
       const rounds = await prisma.interviewRound.findMany({
         where: { trackId: track.id },
@@ -326,6 +327,10 @@ export default async function CandidateDetailPage({
             ? ` · paper v${invite.assessmentVersion.version}`
             : ""}
         </p>
+        <p className="mt-1 text-sm text-staff-body">
+          {invite?.emailSentAt ? "Invitation sent" : "Invited"}{" "}
+          {formatIndiaDateTime(invite?.emailSentAt ?? invite?.createdAt ?? candidate.createdAt)}
+        </p>
         <Link
           href={`/console/candidates/${candidate.id}/tasks`}
           className="mt-4 inline-flex text-sm text-staff-accent"
@@ -340,7 +345,10 @@ export default async function CandidateDetailPage({
           <p className="mt-2 mb-4 text-sm text-staff-muted">
             The candidate is emailed this private link. It does not show scores
             or competencies. Contact on the email is {HR_CONTACT_EMAIL}; they
-            are asked not to reply to the sending address.
+            are asked not to reply to the sending address.{" "}
+            {invite.emailSentAt
+              ? `Last invitation email sent ${formatIndiaDateTime(invite.emailSentAt)}.`
+              : `Invitation created ${formatIndiaDateTime(invite.createdAt)}.`}
           </p>
           {mail === "sent" ? (
             <p className="mb-4 text-sm text-staff-body">Invitation email sent to {candidate.email}.</p>

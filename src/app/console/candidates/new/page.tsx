@@ -36,9 +36,8 @@ export default async function InvitePage() {
       </p>
       <h1 className="mt-2 font-serif text-4xl text-staff-strong">Invite a candidate</h1>
       <p className="mt-4 text-sm leading-6 text-staff-body">
-        Choose a role. For a role with an online test, tick the assessments to send, or leave
-        them unticked and enter how many to pick at random. HR Executive and System Administrator
-        have no online test: add the candidate and keep the hiring stages on their record.
+        Choose any role. Send an online assessment, or add the person for interview rounds only.
+        The same role can do either. Add the assessment or the rounds on that role first.
       </p>
       {mailConfigured() ? (
         <p className="mt-3 text-sm text-staff-muted">

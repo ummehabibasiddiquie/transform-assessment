@@ -481,11 +481,11 @@ export async function ensureHiringProcess(prisma: PrismaClient, track: { id: str
   const already =
     rounds.length === stages.length && rounds.every((round, index) => round.kind === stages[index]?.kind);
   if (already) return;
-  const replaceable =
+  const untouchedDefaults =
     rounds.length === 0 ||
     (rounds.every((round) => round.records.length === 0) &&
-      rounds.every((round) => REPLACEABLE.has(round.name) || stages.some((stage) => stage.kind === round.kind)));
-  if (!replaceable) return;
+      rounds.every((round) => !round.kind && REPLACEABLE.has(round.name)));
+  if (!untouchedDefaults) return;
   if (rounds.length > 0) {
     await prisma.interviewRound.deleteMany({ where: { trackId: track.id } });
   }

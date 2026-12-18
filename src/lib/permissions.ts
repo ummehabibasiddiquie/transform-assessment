@@ -15,7 +15,7 @@ export type Permission =
 const ALLOWED: Record<Permission, StaffRole[]> = {
   viewDashboard: ["ADMIN"],
   manageStaff: ["ADMIN"],
-  editAssessment: ["ADMIN"],
+  editAssessment: ["ADMIN", "EVALUATOR"],
   invite: ["ADMIN"],
   viewCandidates: ["ADMIN", "EVALUATOR"],
   score: ["ADMIN", "EVALUATOR"],

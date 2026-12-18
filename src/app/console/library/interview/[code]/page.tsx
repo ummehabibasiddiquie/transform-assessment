@@ -43,10 +43,15 @@ export default async function InterviewSetupPage({
           Back to assessments
         </Link>
         <h1 className="mt-3 font-serif text-4xl text-staff-strong">{track.roleName}</h1>
-        <p className="mt-2 text-sm text-staff-body">
-          {track.paperKind === "ROUNDS"
-            ? `${track.level}. These stages follow the hiring package for this role. Candidate evidence is kept on each candidate record.`
-            : `${track.level} · hiring stages and suggested questions for this role.`}
+        <p className="mt-2 text-sm leading-6 text-staff-body">
+          {track.level}. These are the interview rounds for this role. Rename a round, say what it
+          should settle, and add questions. Any staff member can do this for any role. Text already
+          filled in can be changed.
+        </p>
+        <p className="mt-2 text-sm">
+          <Link href={`/console/library/questions/role/${track.code}`} className="text-staff-accent">
+            Add an assessment for this role
+          </Link>
         </p>
         {query.error ? <p className="mt-2 text-sm text-staff-accent">{query.error}</p> : null}
         {query.saved ? (

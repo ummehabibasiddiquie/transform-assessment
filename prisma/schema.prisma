@@ -133,6 +133,7 @@ model Invite {
   assessmentVersionId String
   token               String   @unique
   createdAt           DateTime @default(now())
+  emailSentAt         DateTime?
   candidate           Candidate @relation(fields: [candidateId], references: [id])
   assessmentVersion   AssessmentVersion @relation(fields: [assessmentVersionId], references: [id])
   attempts            Attempt[]

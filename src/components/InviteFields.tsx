@@ -17,13 +17,15 @@ export function InviteFields({
   const [duration, setDuration] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [randomCount, setRandomCount] = useState("");
+  const [mode, setMode] = useState<"assessment" | "rounds">("assessment");
   const role = roles.find((row) => row.code === code);
-  const roundsOnly = role?.kind === "rounds";
+  const roundsOnly = mode === "rounds";
 
   function chooseRole(next: string) {
     setCode(next);
     setSelected([]);
     setRandomCount("");
+    setMode("assessment");
   }
 
   function toggle(id: string) {
@@ -54,10 +56,35 @@ export function InviteFields({
         </select>
       </label>
       <input type="hidden" name="inviteKind" value={roundsOnly ? "rounds" : "assessment"} />
+      {role ? (
+        <fieldset className="space-y-2">
+          <legend className="text-xs uppercase tracking-[0.16em] text-staff-muted">
+            What this candidate gets
+          </legend>
+          <label className="flex items-start gap-2 text-sm text-staff-text">
+            <input
+              type="radio"
+              checked={!roundsOnly}
+              onChange={() => setMode("assessment")}
+              className="mt-1"
+            />
+            <span>Online assessment, then interview rounds</span>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-staff-text">
+            <input
+              type="radio"
+              checked={roundsOnly}
+              onChange={() => setMode("rounds")}
+              className="mt-1"
+            />
+            <span>Interview rounds only, no online test</span>
+          </label>
+        </fieldset>
+      ) : null}
       {role && roundsOnly ? (
         <p className="text-sm leading-6 text-staff-body">
-          This role has no online test. Add the candidate, then keep each hiring stage on their
-          record.
+          This person is added to the role’s interview rounds. No test email is sent. Add or rename
+          those rounds on the role if they are not ready yet.
         </p>
       ) : role ? (
         <fieldset className="space-y-2">

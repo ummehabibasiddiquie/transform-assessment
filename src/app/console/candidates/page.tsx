@@ -61,6 +61,8 @@ export default async function CandidatesPage({
         orderBy: { createdAt: "desc" },
         take: 1,
         select: {
+          createdAt: true,
+          emailSentAt: true,
           assessmentVersion: {
             select: {
               assessment: {
@@ -90,7 +92,7 @@ export default async function CandidatesPage({
       const ready =
         candidate.status === "DECIDED" ||
         candidate.attempts[0]?.status === "SUBMITTED" ||
-        track.paperKind === "ROUNDS";
+        candidate.invites.length === 0;
       return [
         candidate.id,
         ready ? currentRoundLabel(rounds, candidate.roundRecords, candidate.status === "DECIDED") : "—",

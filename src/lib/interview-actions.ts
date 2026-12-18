@@ -200,7 +200,7 @@ export async function saveCandidateRound(formData: FormData) {
   const existing = await prisma.candidateRoundRecord.findUnique({
     where: { candidateId_roundId: { candidateId, roundId } },
   });
-  const roundsOnly = loaded?.track?.paperKind === "ROUNDS";
+  const roundsOnly = (loaded?.candidate.invites.length ?? 0) === 0;
   const submitted = loaded?.candidate.attempts[0]?.status === "SUBMITTED";
   if (!loaded?.candidate || !loaded.track || !round || round.trackId !== loaded.track.id) {
     redirect(`/console/candidates/${candidateId}?error=` + encodeURIComponent("That round was not found."));
