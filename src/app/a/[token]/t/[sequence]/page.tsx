@@ -6,5 +6,5 @@ export default async function CandidateTaskPage({
   params: Promise<{ token: string; sequence: string }>;
 }) {
   const { token, sequence } = await params;
-  redirect(`/a/${token}/paper#task-${sequence}`);
+  redirect(`/a/${token}/paper?task=${encodeURIComponent(sequence)}`);
 }

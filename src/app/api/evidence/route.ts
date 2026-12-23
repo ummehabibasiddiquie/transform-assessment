@@ -26,7 +26,7 @@ export async function GET(request: Request) {
   const disk = path.join(process.cwd(), "uploads", "candidate", ...parts);
   try {
     const data = await readFile(disk);
-    const downloadName = parts[2].replace(/^\d+-/, "");
+    const downloadName = parts[2].replace(/^\d+-/, "").replace(/"/g, "");
     return new NextResponse(new Uint8Array(data), {
       headers: {
         "Content-Type": "application/octet-stream",

@@ -111,7 +111,12 @@ export function InviteFields({
                     onChange={() => toggle(paper.id)}
                     className="mt-1"
                   />
-                  <span>{paper.label}</span>
+                  <span>
+                    {paper.label}
+                    {paper.needsBlankSheet || paper.needsBlankDoc
+                      ? ` · Blank ${[paper.needsBlankSheet ? "Sheet" : "", paper.needsBlankDoc ? "Doc" : ""].filter(Boolean).join(" and ")} for this candidate`
+                      : ""}
+                  </span>
                 </label>
               ))}
               {selected.length === 0 ? (

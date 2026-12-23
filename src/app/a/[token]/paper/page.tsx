@@ -11,13 +11,19 @@ import {
   parseFileLinks,
 } from "@/lib/briefing-files";
 import { AssessmentPaper } from "@/components/AssessmentPaper";
+import { copyCandidateDriveFiles, lockExpiredCandidateFiles } from "@/lib/google-drive";
+import { ExpiredInvite } from "@/components/ExpiredInvite";
+import { inviteExpiredForToken } from "@/lib/invite-expiry";
 
 export default async function CandidatePaperPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ token: string }>;
+  searchParams: Promise<{ task?: string }>;
 }) {
   const { token } = await params;
+  const query = await searchParams;
   const session = await getCandidateSession();
   if (!session?.attemptId || session.inviteToken !== token) {
     redirect(`/a/${token}`);
@@ -29,7 +35,7 @@ export default async function CandidatePaperPage({
       responses: true,
       assessmentVersion: {
         include: {
-          assessment: true,
+          assessment: { include: { roleVersion: { include: { role: true } } } },
           tasks: {
             orderBy: { sequence: "asc" },
             select: {
@@ -56,8 +62,19 @@ export default async function CandidatePaperPage({
   });
   if (!attempt) redirect(`/a/${token}`);
   if (attempt.status === "SUBMITTED") redirect(`/a/${token}/done`);
+  if (await inviteExpiredForToken(token)) return <ExpiredInvite />;
 
   const assessment = attempt.assessmentVersion.assessment;
+  try {
+    await copyCandidateDriveFiles(attempt.id);
+    await lockExpiredCandidateFiles(attempt.id);
+  } catch (error) {
+    console.error("Google Drive file could not be prepared.", error);
+  }
+  const driveFiles = await prisma.candidateFile.findMany({
+    where: { candidateId: attempt.candidateId, fileUrl: { not: "" } },
+    orderBy: { createdAt: "asc" },
+  });
   const files = [
     ...candidateOpenFiles(assessment).map((file) => ({
       href: `/api/briefing?token=${token}&file=${encodeURIComponent(file)}`,
@@ -69,6 +86,21 @@ export default async function CandidatePaperPage({
       external: true,
     })),
   ];
+  const workFiles = driveFiles.map((file) => ({
+    href: file.fileUrl,
+    label: file.fileName || (file.templateUrl === "blank-doc" ? "Google Doc" : "Google Sheet"),
+    kind: file.templateUrl === "blank-doc" ? ("doc" as const) : ("sheet" as const),
+    viewOnly: file.access === "VIEW",
+  }));
+  const workFileMissing =
+    Boolean(assessment.needsBlankSheet || assessment.needsBlankDoc) && workFiles.length === 0;
+  const workFileLabel =
+    assessment.needsBlankSheet && assessment.needsBlankDoc
+      ? "Google Sheet and Google Doc"
+      : assessment.needsBlankDoc
+        ? "Google Doc"
+        : "Google Sheet";
+  const workInGivenFile = Boolean(assessment.needsBlankSheet || assessment.needsBlankDoc);
 
   return (
     <main className="min-h-screen bg-paper text-ink">
@@ -82,9 +114,15 @@ export default async function CandidatePaperPage({
       </header>
       <AssessmentPaper
         token={token}
-        paperName={attempt.assessmentVersion.assessment.name}
+        paperName={attempt.assessmentVersion.assessment.roleVersion.role.name}
         briefing={attempt.assessmentVersion.instructions}
         files={files}
+        workFiles={workFiles}
+        workFileMissing={workFileMissing}
+        workFileLabel={workFileLabel}
+        initialSequence={
+          Number(query.task) > 0 ? Number(query.task) : attempt.currentTaskSequence || 1
+        }
         tasks={attempt.assessmentVersion.tasks.map((task) => {
           const response = attempt.responses.find((item) => item.taskId === task.id);
           const locked = isTaskLocked(attempt.startedAt, task.unlockAfterMin);
@@ -95,6 +133,9 @@ export default async function CandidatePaperPage({
             remainingMs: remainingUnlockMs(attempt.startedAt, task.unlockAfterMin),
             initialContent: response?.contentJson ?? "{}",
             initialLog: response?.resourceLogJson ?? "{}",
+            allowUpload: workInGivenFile ? false : task.allowUpload,
+            fileTaskNote:
+              workInGivenFile && task.allowUpload ? `Do it in the given ${workFileLabel}.` : "",
             practical:
               task.responseType === "PRACTICAL" ? parsePracticalPrompt(task.instructions) : null,
           };

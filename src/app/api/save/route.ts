@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getCandidateSession } from "@/lib/auth";
 import { isTaskLocked } from "@/lib/task-unlock";
+import { inviteExpiredForAttempt } from "@/lib/invite-expiry";
 
 export async function POST(request: Request) {
   const session = await getCandidateSession();
@@ -24,6 +25,12 @@ export async function POST(request: Request) {
   });
   if (!attempt || attempt.status === "SUBMITTED") {
     return NextResponse.json({ error: "This attempt can no longer be edited." }, { status: 403 });
+  }
+  if (await inviteExpiredForAttempt(attempt.id)) {
+    return NextResponse.json(
+      { error: "This assessment link has expired. The last date and time to complete it has passed." },
+      { status: 403 },
+    );
   }
 
   const task = await prisma.task.findFirst({

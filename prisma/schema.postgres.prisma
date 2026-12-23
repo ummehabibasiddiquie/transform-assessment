@@ -80,6 +80,8 @@ model Assessment {
   hasFile       Boolean @default(false)
   fileLink      String @default("") @db.Text
   templateLink  String @default("") @db.Text
+  needsBlankSheet Boolean @default(false)
+  needsBlankDoc   Boolean @default(false)
   status        String @default("PUBLISHED")
   roleVersion   RoleVersion @relation(fields: [roleVersionId], references: [id])
   versions      AssessmentVersion[]
@@ -134,6 +136,7 @@ model Invite {
   token               String   @unique
   createdAt           DateTime @default(now())
   emailSentAt         DateTime?
+  completeBy          DateTime?
   candidate           Candidate @relation(fields: [candidateId], references: [id])
   assessmentVersion   AssessmentVersion @relation(fields: [assessmentVersionId], references: [id])
   attempts            Attempt[]

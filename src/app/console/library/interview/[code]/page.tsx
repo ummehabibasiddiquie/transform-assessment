@@ -2,15 +2,19 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireStaff } from "@/lib/access";
-import { ensureDefaultRounds } from "@/lib/interview-setup";
+import { ensureDefaultRounds, isFixedAssessmentRound, trackHasOnlineAssessment } from "@/lib/interview-setup";
 import { ensureHiringProcess } from "@/lib/hiring-process";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
   addInterviewQuestion,
   addInterviewRound,
+  addRoundCriterion,
   deleteInterviewQuestion,
   deleteInterviewRound,
+  deleteRoundCriterion,
+  moveInterviewRound,
   saveInterviewRound,
+  saveRoundCriterion,
 } from "@/lib/interview-actions";
 
 const inputClass =
@@ -30,10 +34,14 @@ export default async function InterviewSetupPage({
   if (!track) notFound();
   await ensureHiringProcess(prisma, track);
   await ensureDefaultRounds(prisma, track.id);
+  const hasAssessment = await trackHasOnlineAssessment(prisma, track);
   const rounds = await prisma.interviewRound.findMany({
     where: { trackId: track.id },
     orderBy: { sortOrder: "asc" },
-    include: { questions: { orderBy: { sortOrder: "asc" } } },
+    include: {
+      questions: { orderBy: { sortOrder: "asc" } },
+      criteria: { orderBy: { sortOrder: "asc" } },
+    },
   });
 
   return (
@@ -48,6 +56,14 @@ export default async function InterviewSetupPage({
           should settle, and add questions. Any staff member can do this for any role. Text already
           filled in can be changed.
         </p>
+        <p className="mt-2 text-sm leading-6 text-staff-body">
+          {hasAssessment
+            ? "This role has an assessment, so Round 1 is Assessment and Round 2 is Assessment review. Those two stay fixed. Add any further rounds after them. A candidate given the assessment gets these two rounds first. A candidate added with no assessment gets only the other rounds."
+            : "This role has no assessment yet, so add the rounds this role needs. If an assessment is added later, Assessment and Assessment review are placed first. Candidates given that assessment see those two rounds and then the rounds you added. Candidates with no assessment see only the rounds you added."}
+        </p>
+        {rounds.length === 0 ? (
+          <p className="mt-2 text-sm text-staff-muted">No rounds yet. Add the first round below.</p>
+        ) : null}
         <p className="mt-2 text-sm">
           <Link href={`/console/library/questions/role/${track.code}`} className="text-staff-accent">
             Add an assessment for this role
@@ -59,7 +75,7 @@ export default async function InterviewSetupPage({
         ) : null}
       </div>
 
-      {rounds.map((round) => (
+      {rounds.map((round, index) => (
         <section key={round.id} className="space-y-4 rounded-lg border border-staff-line p-5">
           <form action={saveInterviewRound} className="space-y-3">
             <input type="hidden" name="code" value={code} />
@@ -67,13 +83,41 @@ export default async function InterviewSetupPage({
             <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
               Round {round.sortOrder}
             </p>
-            <input name="name" defaultValue={round.name} className={inputClass} />
-            <textarea
-              name="purpose"
-              defaultValue={round.purpose}
-              rows={2}
-              className={inputClass}
-            />
+            <label className="block space-y-1.5">
+              <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Round name</span>
+              {hasAssessment && isFixedAssessmentRound(round.kind) ? (
+                <>
+                  <input type="hidden" name="name" value={round.name} />
+                  <p className="text-sm text-staff-strong">{round.name}</p>
+                  <p className="text-xs text-staff-muted">This round stays while the role has an assessment.</p>
+                </>
+              ) : (
+                <input name="name" defaultValue={round.name} className={inputClass} />
+              )}
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Purpose</span>
+              <textarea
+                name="purpose"
+                defaultValue={round.purpose}
+                rows={2}
+                className={inputClass}
+              />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Duration in minutes (optional)</span>
+              <input
+                name="durationMin"
+                type="number"
+                min={1}
+                defaultValue={round.durationMin ?? ""}
+                className={inputClass}
+              />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Guidance for the interviewer</span>
+              <textarea name="guidance" defaultValue={round.guidance} rows={2} className={inputClass} />
+            </label>
             <SubmitButton
               pendingText="Saving…"
               className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
@@ -81,13 +125,35 @@ export default async function InterviewSetupPage({
               Save round
             </SubmitButton>
           </form>
-          {rounds.length > 1 ? (
+          {hasAssessment && isFixedAssessmentRound(round.kind) ? null : (
+          <>
+          <div className="flex flex-wrap gap-4">
+            {index > 0 && !(hasAssessment && isFixedAssessmentRound(rounds[index - 1]?.kind ?? "")) ? (
+              <form action={moveInterviewRound}>
+                <input type="hidden" name="code" value={code} />
+                <input type="hidden" name="roundId" value={round.id} />
+                <input type="hidden" name="direction" value="up" />
+                <button className="text-sm text-staff-accent">Move up</button>
+              </form>
+            ) : null}
+            {index < rounds.length - 1 ? (
+              <form action={moveInterviewRound}>
+                <input type="hidden" name="code" value={code} />
+                <input type="hidden" name="roundId" value={round.id} />
+                <input type="hidden" name="direction" value="down" />
+                <button className="text-sm text-staff-accent">Move down</button>
+              </form>
+            ) : null}
+          </div>
+          {rounds.length > 1 || hasAssessment ? (
             <form action={deleteInterviewRound}>
               <input type="hidden" name="code" value={code} />
               <input type="hidden" name="roundId" value={round.id} />
               <button className="text-sm text-staff-accent">Remove this round</button>
             </form>
           ) : null}
+          </>
+          )}
 
           <div className="space-y-2">
             <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
@@ -102,7 +168,12 @@ export default async function InterviewSetupPage({
                     key={question.id}
                     className="flex items-start justify-between gap-3 rounded-md border border-staff-line px-3 py-2 text-sm text-staff-body"
                   >
-                    <span>{question.prompt}</span>
+                    <span>
+                      {question.prompt}
+                      {question.skillTag ? (
+                        <span className="block text-xs text-staff-muted">Skill: {question.skillTag}</span>
+                      ) : null}
+                    </span>
                     <form action={deleteInterviewQuestion}>
                       <input type="hidden" name="code" value={code} />
                       <input type="hidden" name="questionId" value={question.id} />
@@ -122,11 +193,93 @@ export default async function InterviewSetupPage({
                 placeholder="Add a suggested question for this round"
                 className={inputClass}
               />
+              <input
+                name="skillTag"
+                placeholder="Skill or task tag, optional"
+                className={inputClass}
+              />
               <SubmitButton
                 pendingText="Adding…"
                 className="rounded-md bg-staff-accent px-4 py-2 text-sm font-medium text-staff-bg"
               >
                 Add question
+              </SubmitButton>
+            </form>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
+              Criteria (optional, guidance only)
+            </p>
+            {round.criteria.length === 0 ? (
+              <p className="text-sm text-staff-muted">No criteria for this round.</p>
+            ) : (
+              <ul className="space-y-3">
+                {round.criteria.map((criterion) => (
+                  <li key={criterion.id} className="space-y-2 rounded-md border border-staff-line p-3">
+                    <form action={saveRoundCriterion} className="space-y-2">
+                      <input type="hidden" name="code" value={code} />
+                      <input type="hidden" name="criterionId" value={criterion.id} />
+                      <input name="label" defaultValue={criterion.label} className={inputClass} />
+                      <div className="grid gap-2 md:grid-cols-2">
+                        <input
+                          name="maxScore"
+                          type="number"
+                          min={1}
+                          step="any"
+                          defaultValue={criterion.maxScore ?? ""}
+                          placeholder="Maximum score, optional"
+                          className={inputClass}
+                        />
+                        <input
+                          name="skillTag"
+                          defaultValue={criterion.skillTag}
+                          placeholder="Skill tag, optional"
+                          className={inputClass}
+                        />
+                      </div>
+                      <input
+                        name="guidance"
+                        defaultValue={criterion.guidance}
+                        placeholder="Guidance note, for example minimum 24/30"
+                        className={inputClass}
+                      />
+                      <button className="text-sm text-staff-accent">Save criterion</button>
+                    </form>
+                    <form action={deleteRoundCriterion}>
+                      <input type="hidden" name="code" value={code} />
+                      <input type="hidden" name="criterionId" value={criterion.id} />
+                      <button className="text-sm text-staff-muted">Remove criterion</button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form action={addRoundCriterion} className="space-y-2">
+              <input type="hidden" name="code" value={code} />
+              <input type="hidden" name="roundId" value={round.id} />
+              <input name="label" required placeholder="Criterion name" className={inputClass} />
+              <div className="grid gap-2 md:grid-cols-2">
+                <input
+                  name="maxScore"
+                  type="number"
+                  min={1}
+                  step="any"
+                  placeholder="Maximum score, optional"
+                  className={inputClass}
+                />
+                <input name="skillTag" placeholder="Skill tag, optional" className={inputClass} />
+              </div>
+              <input
+                name="guidance"
+                placeholder="Guidance note, for example minimum 24/30"
+                className={inputClass}
+              />
+              <SubmitButton
+                pendingText="Adding…"
+                className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
+              >
+                Add criterion
               </SubmitButton>
             </form>
           </div>
@@ -142,6 +295,19 @@ export default async function InterviewSetupPage({
             name="purpose"
             rows={2}
             placeholder="What this round should settle"
+            className={inputClass}
+          />
+          <input
+            name="durationMin"
+            type="number"
+            min={1}
+            placeholder="Duration in minutes, optional"
+            className={inputClass}
+          />
+          <textarea
+            name="guidance"
+            rows={2}
+            placeholder="Guidance for the interviewer, optional"
             className={inputClass}
           />
           <SubmitButton

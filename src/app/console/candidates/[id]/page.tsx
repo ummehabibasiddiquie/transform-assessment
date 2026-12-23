@@ -13,39 +13,38 @@ import {
 import { CollapsibleList } from "@/components/CollapsibleList";
 import { ResponseView } from "@/components/ResponseView";
 import { CopyLink } from "@/components/CopyLink";
-import { SubmittedWorkPanel } from "@/components/SubmittedWorkPanel";
 import {
   recordDecision,
   resendInviteEmail,
+  saveInviteCompleteBy,
   runAutoEvaluation,
-  saveEvaluation,
   saveTaskMarks,
   saveInterview,
   saveUncertainties,
 } from "@/lib/actions";
 import { gateRules, INTERVIEW_GATE_STATUSES } from "@/lib/gates";
 import { bandFor, bandsForRole } from "@/lib/bands";
-import { readEvidenceKeys } from "@/lib/competency-evidence";
-import { CompetencyEvidence } from "@/components/CompetencyEvidence";
 import { SubmitButton } from "@/components/SubmitButton";
 import { appUrl } from "@/lib/env";
 import { requireStaff } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import { defaultCompleteByInput, HR_CONTACT_EMAIL } from "@/lib/invite-email";
+import { completeByInput, isInviteExpired } from "@/lib/invite-expiry";
 import { optionsText } from "@/lib/question-sheet";
 import { taskOnlyMaterial } from "@/lib/briefing-text";
 import { BriefingHtml } from "@/components/BriefingHtml";
 import {
-  findTrackForRoleLabel,
   generateInterviewFollowUps,
 } from "@/lib/interview-setup";
-import { addCandidateFollowUp, deleteCandidateFollowUp } from "@/lib/interview-actions";
 import { ensureHrExecutiveTracks } from "@/lib/hr-rounds";
 import { ensureHiringProcess, ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
 import { CandidateRoundsRecord } from "@/components/CandidateRoundsRecord";
 import { CandidateRoundPipeline } from "@/components/CandidateRoundPipeline";
-import { trackForCandidate } from "@/lib/round-pipeline";
+import { roundsForCandidate, trackForCandidate } from "@/lib/round-pipeline";
 import { formatIndiaDateTime } from "@/lib/dates";
+import { suggestedQuestionsForCandidate } from "@/lib/suggested-questions";
+import { CandidateFiles } from "@/components/CandidateFiles";
+import { lockExpiredCandidateFiles } from "@/lib/google-drive";
 
 export const maxDuration = 60;
 
@@ -70,31 +69,58 @@ async function RoundPipelineForCandidate({
   const { ensureHiringProcess } = await import("@/lib/hiring-process");
   await ensureHiringProcess(prisma, track);
   await ensureDefaultRounds(prisma, track.id);
-  const rounds = await prisma.interviewRound.findMany({
-    where: { trackId: track.id },
-    orderBy: { sortOrder: "asc" },
-    include: { questions: { orderBy: { sortOrder: "asc" } } },
-  });
+  const rounds = roundsForCandidate(
+    await prisma.interviewRound.findMany({
+      where: { trackId: track.id },
+      orderBy: { sortOrder: "asc" },
+      include: {
+        questions: { orderBy: { sortOrder: "asc" } },
+        criteria: { orderBy: { sortOrder: "asc" } },
+      },
+    }),
+    candidate.invites.length > 0,
+  );
   const records = await prisma.candidateRoundRecord.findMany({
     where: { candidateId: candidate.id },
-    include: { interviewer: { select: { name: true } } },
+    include: {
+      interviewer: { select: { name: true } },
+      criterionScores: true,
+    },
   });
-  const staffUsers = await prisma.user.findMany({
-    where: { active: true },
-    orderBy: { name: "asc" },
-    select: { id: true, name: true, role: true },
+  const suggestions = await suggestedQuestionsForCandidate(candidate.id, track.id);
+  const files = await prisma.candidateFile.findMany({
+    where: { candidateId: candidate.id },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, fileName: true, fileUrl: true, access: true },
+  });
+  const attempt = await prisma.attempt.findFirst({
+    where: { candidateId: candidate.id },
+    orderBy: { startedAt: "desc" },
+    select: {
+      id: true,
+      status: true,
+      testScore: true,
+      followUps: { orderBy: { createdAt: "asc" }, select: { id: true, prompt: true, source: true } },
+    },
   });
   return (
     <CandidateRoundPipeline
       candidateId={candidate.id}
-      trackCode={track.code}
-      level={track.level}
       rounds={rounds}
       records={records}
-      staffUsers={staffUsers}
-      staffId={staff.userId}
-      canAssign={can(staff.role, "decide")}
       decided={decided}
+      suggestions={suggestions}
+      files={files}
+      assessment={
+        attempt
+          ? {
+              attemptId: attempt.id,
+              submitted: attempt.status === "SUBMITTED",
+              testScore: attempt.testScore,
+              followUps: attempt.followUps,
+            }
+          : null
+      }
     />
   );
 }
@@ -194,24 +220,42 @@ export default async function CandidateDetailPage({
     },
   });
   if (!candidate) notFound();
+  if (candidate.attempts[0]) {
+    try {
+      await lockExpiredCandidateFiles(candidate.attempts[0].id);
+    } catch (error) {
+      console.error("Google Drive file could not be locked.", error);
+    }
+  }
 
   if (!candidate.invites[0] && candidate.trackCode) {
     const track = await prisma.assessmentTrack.findUnique({ where: { code: candidate.trackCode } });
     if (track) {
       await ensureHiringProcess(prisma, track);
-      const rounds = await prisma.interviewRound.findMany({
-        where: { trackId: track.id },
-        orderBy: { sortOrder: "asc" },
-        include: { questions: { orderBy: { sortOrder: "asc" } } },
-      });
+      const { ensureDefaultRounds } = await import("@/lib/interview-setup");
+      await ensureDefaultRounds(prisma, track.id);
+      const rounds = roundsForCandidate(
+        await prisma.interviewRound.findMany({
+          where: { trackId: track.id },
+          orderBy: { sortOrder: "asc" },
+          include: {
+            questions: { orderBy: { sortOrder: "asc" } },
+            criteria: { orderBy: { sortOrder: "asc" } },
+          },
+        }),
+        false,
+      );
       const records = await prisma.candidateRoundRecord.findMany({
         where: { candidateId: candidate.id },
-        include: { interviewer: { select: { name: true } } },
+        include: {
+          interviewer: { select: { name: true } },
+          criterionScores: true,
+        },
       });
-      const staffUsers = await prisma.user.findMany({
-        where: { active: true },
-        orderBy: { name: "asc" },
-        select: { id: true, name: true },
+      const suggestions = await suggestedQuestionsForCandidate(candidate.id, track.id);
+      const files = await prisma.candidateFile.findMany({
+        where: { candidateId: candidate.id },
+        orderBy: { createdAt: "asc" },
       });
       return (
         <CandidateRoundsRecord
@@ -221,9 +265,10 @@ export default async function CandidateDetailPage({
           records={records}
           decision={candidate.decisions[0] ?? null}
           staff={staff}
-          staffUsers={staffUsers}
           saved={saved}
           error={error}
+          suggestions={suggestions}
+          files={files}
         />
       );
     }
@@ -233,10 +278,12 @@ export default async function CandidateDetailPage({
   const invite = candidate.invites[0];
   const inviteUrl = invite ? `${baseUrl}/a/${invite.token}` : "";
   const attempt = candidate.attempts[0];
+  const linkExpired = isInviteExpired(invite?.completeBy);
+  const reviewOpen = attempt?.status === "SUBMITTED" || linkExpired;
   const assignedHere = await prisma.candidateRoundRecord.count({
     where: { candidateId: candidate.id, interviewerId: staff.userId },
   });
-  if (staff.role === "EVALUATOR" && attempt?.status !== "SUBMITTED" && assignedHere === 0) {
+  if (staff.role === "EVALUATOR" && attempt?.status !== "SUBMITTED" && !linkExpired && assignedHere === 0) {
     return (
       <div className="space-y-4">
         <Link href="/console/candidates" className="text-sm text-staff-accent">
@@ -249,8 +296,6 @@ export default async function CandidateDetailPage({
       </div>
     );
   }
-  const competencies =
-    attempt?.assessmentVersion.assessment.roleVersion.competencies ?? [];
   const canScore = can(staff.role, "score");
   const gates = attempt
     ? await gateRules(
@@ -276,9 +321,6 @@ export default async function CandidateDetailPage({
   const writtenTasks = attempt
     ? attempt.assessmentVersion.tasks.filter((task) => !isAutoMarked(task))
     : [];
-  const evidenceKeys = readEvidenceKeys(
-    await prisma.libraryConfig.findMany({ where: { kind: "EVIDENCE_KEY" } }),
-  );
   const lowScores = attempt?.evaluations.filter((item) => item.score <= 3) ?? [];
   const focusProbes =
     lowScores.length > 0 ? INTERVIEW_PROBES.slice(0, 3) : INTERVIEW_PROBES.slice(0, 2);
@@ -286,26 +328,6 @@ export default async function CandidateDetailPage({
   if (attempt?.status === "SUBMITTED") {
     await generateInterviewFollowUps(prisma, attempt.id);
   }
-  const followUps =
-    attempt?.status === "SUBMITTED"
-      ? await prisma.interviewFollowUp.findMany({
-          where: { attemptId: attempt.id },
-          orderBy: { createdAt: "asc" },
-        })
-      : [];
-  const roleLabel =
-    attempt?.assessmentVersion.assessment.roleVersion.role.name ??
-    invite?.assessmentVersion.assessment.name ??
-    "";
-  const track = roleLabel ? await findTrackForRoleLabel(prisma, roleLabel) : null;
-  const interviewRounds = track
-    ? await prisma.interviewRound.findMany({
-        where: { trackId: track.id },
-        orderBy: { sortOrder: "asc" },
-        include: { questions: { orderBy: { sortOrder: "asc" } } },
-      })
-    : [];
-
   return (
     <div className="space-y-8">
       <div>
@@ -354,6 +376,20 @@ export default async function CandidateDetailPage({
             <p className="mb-4 text-sm text-staff-body">Invitation email sent to {candidate.email}.</p>
           ) : null}
           <CopyLink url={inviteUrl} />
+          <p className="mt-4 text-sm text-staff-body">
+            {invite.completeBy
+              ? `Complete by ${formatIndiaDateTime(invite.completeBy)}. The candidate link ${
+                  isInviteExpired(invite.completeBy) ? "has expired" : "expires after this time"
+                }.`
+              : "No complete-by date and time is saved for this link, so the link does not expire yet."}
+          </p>
+          <p className="mt-1 text-sm text-staff-muted">
+            After the link expires, the candidate cannot open the assessment. The answers saved
+            so far stay on this record for review.
+          </p>
+          {saved === "completeBy" ? (
+            <p className="mt-2 text-sm text-staff-muted">Complete-by date and time saved.</p>
+          ) : null}
           <form action={resendInviteEmail} className="mt-4 flex flex-wrap items-end gap-3">
             <input type="hidden" name="candidateId" value={candidate.id} />
             <label className="block space-y-1.5">
@@ -364,10 +400,18 @@ export default async function CandidateDetailPage({
                 name="completeBy"
                 type="datetime-local"
                 required
-                defaultValue={defaultCompleteByInput()}
+                defaultValue={
+                  invite.completeBy ? completeByInput(invite.completeBy) : defaultCompleteByInput()
+                }
                 className="rounded-md border border-staff-line bg-staff-bg px-3 py-2 text-staff-strong outline-none focus:border-staff-accent"
               />
             </label>
+            <button
+              formAction={saveInviteCompleteBy}
+              className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
+            >
+              Save complete by
+            </button>
             <SubmitButton
               pendingText="Sending…"
               className="rounded-md bg-staff-accent px-4 py-2 text-sm font-medium text-staff-bg"
@@ -489,11 +533,11 @@ export default async function CandidateDetailPage({
         </div>
       ) : null}
 
-      {attempt && attempt.status === "SUBMITTED" && totals ? (
-        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {attempt && reviewOpen && totals ? (
+        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-lg border border-staff-line p-4">
             <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
-              Overall test score
+              Overall assessment score
             </p>
             <p className="mt-1 font-serif text-3xl text-staff-strong">
               {formatMarks(totals.points)} / {totals.total}
@@ -531,19 +575,6 @@ export default async function CandidateDetailPage({
             ) : null}
           </div>
           <div className="rounded-lg border border-staff-line p-4">
-            <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
-              Competency rating
-            </p>
-            <p className="mt-1 font-serif text-3xl text-staff-strong">
-              {attempt.overallScore == null ? "—" : `${attempt.overallScore} / 100`}
-            </p>
-            <p className="mt-1 text-xs text-staff-muted">
-              {attempt.overallScore == null
-                ? "From the 1–5 competency scores, once saved."
-                : "From the 1–5 competency scores. Not part of the test score."}
-            </p>
-          </div>
-          <div className="rounded-lg border border-staff-line p-4">
             <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">Human decision</p>
             <p className="mt-1 font-serif text-2xl text-staff-strong">
               {candidate.decisions[0]
@@ -554,32 +585,75 @@ export default async function CandidateDetailPage({
         </section>
       ) : null}
 
-      {attempt ? (
-        <SubmittedWorkPanel
-          tasks={attempt.assessmentVersion.tasks.map((task) => {
-            const response = attempt.responses.find((item) => item.taskId === task.id);
-            return {
-              id: task.id,
-              sequence: task.sequence,
-              module: task.module,
-              family: task.family,
-              title: task.title,
-              instructions: task.instructions,
-              answerKey: task.key?.answerKey ?? "",
-              contentJson: response?.contentJson ?? null,
-              resourceLogJson: response?.resourceLogJson ?? null,
-            };
-          })}
-        />
-      ) : (
+      {attempt ? null : (
         <p className="text-sm text-staff-muted">The candidate has not started yet.</p>
       )}
 
-      {attempt && attempt.status === "SUBMITTED" && canScore ? (
+      {attempt && (!reviewOpen || !canScore) ? (
+        <section className="rounded-lg border border-staff-line p-5">
+          <h2 className="font-serif text-2xl text-staff-strong">Candidate answers</h2>
+          <p className="mt-2 text-sm text-staff-muted">
+            {reviewOpen
+              ? "Answers saved by this candidate."
+              : "Answers saved so far. Marking opens after the candidate submits."}
+          </p>
+          <div className="mt-4 space-y-3">
+            {attempt.assessmentVersion.tasks.map((task) => {
+              const response = attempt.responses.find((item) => item.taskId === task.id);
+              return (
+                <div key={task.id} className="rounded-md border border-staff-line p-3">
+                  <p className="text-sm text-staff-strong">
+                    <span className="text-xs uppercase tracking-[0.14em] text-staff-muted">
+                      Task {task.sequence}
+                    </span>{" "}
+                    {task.title}
+                  </p>
+                  <div className="mt-3">
+                    <p className="text-xs uppercase tracking-[0.14em] text-staff-muted font-medium">
+                      Candidate Answer
+                    </p>
+                    <div className="mt-2">
+                      {response ? (
+                        <ResponseView
+                          family={task.family}
+                          contentJson={response.contentJson}
+                          resourceLogJson={response.resourceLogJson}
+                        />
+                      ) : (
+                        <p className="text-staff-muted italic">No response saved.</p>
+                      )}
+                    </div>
+                  </div>
+                  <details className="mt-3">
+                    <summary className="cursor-pointer text-xs text-staff-accent">
+                      Show question and key
+                    </summary>
+                    <div className="mt-3 space-y-3 rounded-md border border-staff-line/60 bg-staff-bg/40 p-3 text-sm">
+                      {task.instructions ? (
+                        <p className="whitespace-pre-wrap text-sm text-staff-body">{task.instructions}</p>
+                      ) : null}
+                      {task.key?.answerKey ? (
+                        <div className="rounded border border-staff-accent/30 bg-staff-accent/5 p-2.5">
+                          <p className="text-xs uppercase tracking-[0.14em] text-staff-accent font-medium">
+                            Answer Key (Evaluation Guide)
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap text-sm text-staff-accent">{task.key.answerKey}</p>
+                        </div>
+                      ) : null}
+                    </div>
+                  </details>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {attempt && reviewOpen && canScore ? (
         <section className="rounded-lg border border-staff-line p-5">
           <h2 className="font-serif text-2xl text-staff-strong">Claude draft</h2>
           <p className="mt-2 text-sm text-staff-muted">
-            Claude suggests a mark for each written answer and a 1–5 score for each competency.
+            Claude suggests a mark for each written answer.
             Nothing counts until you check the suggestions and save them below.
           </p>
           <form action={runAutoEvaluation} className="mt-4">
@@ -594,8 +668,8 @@ export default async function CandidateDetailPage({
           </form>
           {auto === "ok" ? (
             <p className="mt-3 text-sm text-staff-body">
-              Claude filled the marks and competency scores below. Change anything that looks
-              wrong, then save each section. It does not record Hire or No Hire.
+              Claude filled the marks below. Change anything that looks
+              wrong, then save the marks. It does not record Hire or No Hire.
             </p>
           ) : auto ? (
             <p className="mt-3 text-sm text-staff-accent">{auto}</p>
@@ -603,25 +677,26 @@ export default async function CandidateDetailPage({
         </section>
       ) : null}
 
-      {attempt && attempt.status === "SUBMITTED" && canScore && writtenTasks.length > 0 ? (
+      {attempt && reviewOpen && canScore && attempt.assessmentVersion.tasks.length > 0 ? (
         <section className="rounded-lg border border-staff-line p-5">
           <h2 className="font-serif text-2xl text-staff-strong">Mark written answers</h2>
           <p className="mt-2 text-sm text-staff-muted">
             Multiple-choice answers are marked automatically. Mark each written answer against
             its key: Correct is 1 mark, Partly is ½, Wrong is 0. These marks make up the overall
-            test score.
+            assessment score.
           </p>
           <form action={saveTaskMarks} className="mt-4 space-y-3">
             <input type="hidden" name="attemptId" value={attempt.id} />
             <input type="hidden" name="candidateId" value={candidate.id} />
-            {writtenTasks.map((task) => {
+            {attempt.assessmentVersion.tasks.map((task) => {
               const saved = attempt.taskMarks.find((item) => item.taskId === task.id);
               const response = attempt.responses.find((item) => item.taskId === task.id);
               const current = saved?.mark ?? saved?.aiMark ?? null;
               const fromClaude = saved?.mark == null && saved?.aiMark != null;
+              const automatic = isAutoMarked(task);
               return (
                 <div key={task.id} className="rounded-md border border-staff-line p-3">
-                  <input type="hidden" name="taskId" value={task.id} />
+                  {automatic ? null : <input type="hidden" name="taskId" value={task.id} />}
                   <div className="flex flex-wrap items-baseline justify-between gap-3">
                     <p className="text-sm text-staff-strong">
                       <span className="text-xs uppercase tracking-[0.14em] text-staff-muted">
@@ -629,6 +704,11 @@ export default async function CandidateDetailPage({
                       </span>{" "}
                       {task.title}
                     </p>
+                    {automatic ? (
+                      <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">
+                        Marked automatically
+                      </p>
+                    ) : (
                     <div className="flex gap-4 text-sm">
                       {MARK_OPTIONS.map((option) => (
                         <label key={option.value} className="flex items-center gap-1.5">
@@ -642,7 +722,9 @@ export default async function CandidateDetailPage({
                         </label>
                       ))}
                     </div>
+                    )}
                   </div>
+                  {automatic ? null : (
                   <p className="mt-1 text-xs text-staff-muted">
                     {saved?.mark != null
                       ? "Marked"
@@ -651,9 +733,26 @@ export default async function CandidateDetailPage({
                         : "Not marked yet"}
                     {saved?.aiReason ? ` · Claude: ${saved.aiReason}` : ""}
                   </p>
-                  <details className="mt-2">
+                  )}
+                  <div className="mt-3">
+                    <p className="text-xs uppercase tracking-[0.14em] text-staff-muted font-medium">
+                      Candidate Answer
+                    </p>
+                    <div className="mt-2">
+                      {response ? (
+                        <ResponseView
+                          family={task.family}
+                          contentJson={response.contentJson}
+                          resourceLogJson={response.resourceLogJson}
+                        />
+                      ) : (
+                        <p className="text-staff-muted italic">No response saved.</p>
+                      )}
+                    </div>
+                  </div>
+                  <details className="mt-3">
                     <summary className="cursor-pointer text-xs text-staff-accent">
-                      Show question, answer and key
+                      Show question and key
                     </summary>
                     <div className="mt-3 space-y-3 rounded-md border border-staff-line/60 bg-staff-bg/40 p-3 text-sm">
                       {task.instructions ? (
@@ -693,103 +792,19 @@ export default async function CandidateDetailPage({
                           ) : null}
                         </div>
                       ) : null}
-                      <div>
-                        <p className="text-xs uppercase tracking-[0.14em] text-staff-muted font-medium">
-                          Candidate Answer
-                        </p>
-                        <div className="mt-2">
-                          {response ? (
-                            <ResponseView
-                              family={task.family}
-                              contentJson={response.contentJson}
-                              resourceLogJson={response.resourceLogJson}
-                            />
-                          ) : (
-                            <p className="text-staff-muted italic">No response saved.</p>
-                          )}
-                        </div>
-                      </div>
                     </div>
                   </details>
                 </div>
               );
             })}
+            {writtenTasks.length > 0 ? (
             <SubmitButton
               pendingText="Saving marks…"
               className="rounded-md bg-staff-accent px-4 py-2.5 text-sm font-medium text-staff-bg"
             >
               Save marks
             </SubmitButton>
-          </form>
-        </section>
-      ) : null}
-
-      {attempt && attempt.status === "SUBMITTED" && canScore ? (
-        <section className="rounded-lg border border-staff-line p-5">
-          <h2 className="font-serif text-2xl text-staff-strong">Score competencies</h2>
-          <p className="mt-2 text-sm text-staff-muted">
-            5 is exceptional, 3 is acceptable, 1 is poor. This gives the competency rating. It is
-            separate from the test score.
-          </p>
-          <form action={saveEvaluation} className="mt-6 space-y-6">
-            <input type="hidden" name="attemptId" value={attempt.id} />
-            <input type="hidden" name="candidateId" value={candidate.id} />
-            {competencies.map((competency) => {
-              const existing = attempt.evaluations.find(
-                (item) => item.competencyId === competency.id,
-              );
-              const suggestion = attempt.suggestions.find(
-                (item) => item.competencyId === competency.id,
-              );
-              const draftScore = existing?.score ?? suggestion?.score;
-              const draftRationale = existing?.rationale || suggestion?.rationale || "";
-              const fromClaude = !existing && Boolean(suggestion);
-              return (
-                <div key={competency.id} className="border-b border-staff-line pb-5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="text-staff-strong">{competency.name}</h3>
-                    <p className="text-xs text-staff-muted">
-                      Weight {competency.weight}%
-                      {fromClaude ? " · Claude draft" : ""}
-                    </p>
-                  </div>
-                  <p className="mt-1 text-sm text-staff-body">{competency.definition}</p>
-                  <p className="mt-2 text-xs text-staff-muted">
-                    5: {competency.exceptional} · 3: {competency.acceptable} · 1: {competency.poor}
-                  </p>
-                  <CompetencyEvidence
-                    competencyName={competency.name}
-                    evidenceKeys={evidenceKeys}
-                    tasks={attempt.assessmentVersion.tasks}
-                    responses={attempt.responses}
-                  />
-                  <div className="mt-3 flex gap-3">
-                    {[1, 2, 3, 4, 5].map((score) => (
-                      <label key={score} className="flex items-center gap-1 text-sm">
-                        <input
-                          type="radio"
-                          name={`score-${competency.id}`}
-                          value={score}
-                          defaultChecked={draftScore === score}
-                          required
-                        />
-                        {score}
-                      </label>
-                    ))}
-                  </div>
-                  <textarea
-                    name={`rationale-${competency.id}`}
-                    defaultValue={draftRationale}
-                    placeholder="Evidence for this score"
-                    className="mt-3 w-full rounded-md border border-staff-line bg-staff-bg px-3 py-2 text-sm text-staff-text"
-                    rows={3}
-                  />
-                </div>
-              );
-            })}
-            <button className="rounded-md bg-staff-accent px-4 py-2.5 text-sm font-medium text-staff-bg">
-              Save scores
-            </button>
+            ) : null}
           </form>
         </section>
       ) : null}
@@ -805,76 +820,18 @@ export default async function CandidateDetailPage({
         <p className="text-sm text-staff-muted">Interviewer assigned for this round.</p>
       ) : null}
 
-      {attempt?.status === "SUBMITTED" ? (
+      <CandidateFiles
+        files={await prisma.candidateFile.findMany({
+          where: { candidateId: candidate.id },
+          orderBy: { createdAt: "asc" },
+        })}
+      />
+
+      {reviewOpen ? (
         <RoundPipelineForCandidate candidate={candidate} staff={staff} decided={candidate.status === "DECIDED"} />
       ) : null}
 
-      {attempt?.status === "SUBMITTED" ? (
-        <section className="rounded-lg border border-staff-line p-5">
-          <h2 className="font-serif text-2xl text-staff-strong">Suggested interview questions</h2>
-          <p className="mt-2 text-sm text-staff-muted">
-            Role bank questions for each round, plus follow-ups from this candidate’s answers
-            and the evaluator’s still-unclear notes.
-          </p>
-          {interviewRounds.map((round) => (
-            <div key={round.id} className="mt-4">
-              <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">
-                {round.name}
-              </p>
-              {round.questions.length === 0 ? (
-                <p className="mt-1 text-sm text-staff-muted">No bank questions for this round yet.</p>
-              ) : (
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-staff-body">
-                  {round.questions.map((question) => (
-                    <li key={question.id}>{question.prompt}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ))}
-          <div className="mt-5">
-            <p className="text-xs uppercase tracking-[0.14em] text-staff-muted">
-              Follow-ups from this assessment
-            </p>
-            {followUps.length === 0 ? (
-              <p className="mt-1 text-sm text-staff-muted">
-                No extra follow-ups yet. Save “still unclear” notes to add some.
-              </p>
-            ) : (
-              <ul className="mt-2 space-y-2 text-sm text-staff-body">
-                {followUps.map((item) => (
-                  <li key={item.id} className="flex items-start justify-between gap-3">
-                    <span>{item.prompt}</span>
-                    {item.source === "MANUAL" ? (
-                      <form action={deleteCandidateFollowUp}>
-                        <input type="hidden" name="candidateId" value={candidate.id} />
-                        <input type="hidden" name="followUpId" value={item.id} />
-                        <button className="text-staff-accent">Remove</button>
-                      </form>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <form action={addCandidateFollowUp} className="mt-3 space-y-2">
-              <input type="hidden" name="candidateId" value={candidate.id} />
-              <input type="hidden" name="attemptId" value={attempt.id} />
-              <textarea
-                name="prompt"
-                required
-                rows={2}
-                placeholder="Add a question for this candidate"
-                className="w-full rounded-md border border-staff-line bg-staff-bg px-3 py-2 text-sm text-staff-text"
-              />
-              <button className="rounded-md border border-staff-accent px-4 py-2 text-sm text-staff-accent">
-                Add question
-              </button>
-            </form>
-          </div>
-        </section>
-      ) : null}
-
-      {attempt && attempt.status === "SUBMITTED" && can(staff.role, "score") ? (
+      {attempt && reviewOpen && can(staff.role, "score") ? (
         <section className="rounded-lg border border-staff-line p-5">
           <h2 className="font-serif text-2xl text-staff-strong">What is still unclear</h2>
           <p className="mt-2 text-sm text-staff-muted">
@@ -897,7 +854,7 @@ export default async function CandidateDetailPage({
         </section>
       ) : null}
 
-      {attempt?.status === "SUBMITTED" &&
+      {attempt && reviewOpen &&
         (can(staff.role, "interview") || can(staff.role, "decide")) ? (
         <section className="space-y-6">
           {can(staff.role, "interview") ? (
@@ -1063,7 +1020,11 @@ export default async function CandidateDetailPage({
               {candidate.decisions[0] ? (
                 <div className="text-sm text-staff-body">
                   <p className="text-staff-strong">
-                    {recommendationLabel(candidate.decisions[0].outcome)}
+                    {candidate.decisions[0].outcome === "STRONG_HIRE"
+                      ? "Hire"
+                      : candidate.decisions[0].outcome === "HOLD"
+                        ? "Hold"
+                        : recommendationLabel(candidate.decisions[0].outcome)}
                   </p>
                   <p className="mt-2 whitespace-pre-wrap">{candidate.decisions[0].rationale}</p>
                   <p className="mt-3 text-xs text-staff-muted">
@@ -1087,9 +1048,8 @@ export default async function CandidateDetailPage({
                       <option value="" disabled>
                         Choose outcome
                       </option>
-                      <option value="STRONG_HIRE">Strong Hire</option>
                       <option value="HIRE">Hire</option>
-                      <option value="HOLD">Hold / Further Check</option>
+                      <option value="HOLD">Hold</option>
                       <option value="NO_HIRE">No Hire</option>
                     </select>
                   </div>

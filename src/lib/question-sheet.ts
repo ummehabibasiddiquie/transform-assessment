@@ -1,6 +1,11 @@
 import type { PrismaClient } from "@prisma/client";
 import * as XLSX from "xlsx";
-import { parseTestMinutes, publishTrackAssessmentPaper } from "./assemble";
+import {
+  findActiveRoleByNameLevel,
+  isPlaceholderRoleCode,
+  parseTestMinutes,
+  publishTrackAssessmentPaper,
+} from "./assemble";
 import { parseChoices } from "./question-shape";
 
 const RESPONSE_TYPES = new Set([
@@ -458,7 +463,7 @@ export function assessmentTemplateBuffer() {
         {
           Rule: "What this type of assessment document must contain",
           In_CAT: "Required",
-          How: "Do not paste the whole Word file into one cell. 1) Roles row: role, time, Paper_Type ASSESSMENT, Has_File Yes or No. 2) Briefing sheet: one row per section. 3) If the online test needs a Word, Excel, or PDF, put its link in File_Link. If Has_File is Yes, zip the Excel with every file the candidate should open. If neither is set, the candidate sees no file link. 4) Tasks sheet: each ask. Set Allow_Upload Yes only on a task that should receive a file back. Leave it No otherwise. 5) Keys only in Answer_Key / Rubric / Evidence.",
+          How: "Do not paste the whole Word file into one cell. 1) Roles row: role, time, Paper_Type ASSESSMENT, Has_File Yes or No. 2) Briefing sheet: one row per section. 3) If the online test needs a Word, Excel, or PDF, put its link in File_Link. If Has_File is Yes, zip the Excel with every file the candidate should open. If neither is set, the candidate sees no file link. 4) Tasks sheet: each ask. Set Allow_Upload Yes only on a task that should receive a file back. Leave it No otherwise. If the assessment gives a blank Google Sheet or Doc, those tasks are done in that given file and upload is not used. 5) Keys only in Answer_Key / Rubric / Evidence.",
         },
         {
           Rule: "What may change from pack to pack",
@@ -498,7 +503,7 @@ export function assessmentTemplateBuffer() {
         {
           Rule: "Working document or zip",
           In_CAT: "Yes",
-          How: "Put File_Link on the Roles sheet only when the online test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in the zip. The candidate sees a file link only then. Set Allow_Upload to Yes only on a task that should receive a file back. Other assessments show no file option.",
+          How: "Put File_Link on the Roles sheet only when the online test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in the zip. The candidate sees a file link only then. Set Allow_Upload to Yes only on a task that should receive a file back. If the assessment gives a blank Google Sheet or Doc, those tasks say to do the work in that given file, and upload is not used. Other assessments show no file option.",
         },
         {
           Rule: "Timed unlock",
@@ -602,21 +607,26 @@ export async function importQuestionSheet(
 
   for (const { sheet, line: sheetLine, row } of roleRows) {
     const line = `${sheet} row ${sheetLine}`;
-    const roleCode = cell(row, "Role_Code", "Track_ID");
+    const sheetCode = cell(row, "Role_Code", "Track_ID");
     const roleName = cell(row, "Role_Name", "Role");
     const level = cell(row, "Level");
     const testMin = parseTestMinutes(cell(row, "Test_Min", "Paper_Min", "Duration_Min"));
     const scenario = cell(row, "Scenario", "Briefing", "Situation", "Instructions");
-    if (!roleCode || roleCode === "COMMON") continue;
-    if (target && roleCode !== target) {
-      result.errors.push(`${line}: this paper is for ${target}. Role_Code ${roleCode} was skipped.`);
-      continue;
-    }
+    if (!sheetCode || sheetCode === "COMMON") continue;
     if (!roleName || !level) {
       result.errors.push(`${line}: Role_Name and Level are required on the Roles sheet.`);
       continue;
     }
-    const existing = await prisma.assessmentTrack.findUnique({ where: { code: roleCode } });
+    const matched = target
+      ? await prisma.assessmentTrack.findUnique({ where: { code: target } })
+      : (await prisma.assessmentTrack.findUnique({ where: { code: sheetCode } })) ??
+        (await findActiveRoleByNameLevel(prisma, roleName, level));
+    if (!target && !matched && isPlaceholderRoleCode(sheetCode)) {
+      result.errors.push(`${line}: replace Role_Code ${sheetCode} with the role code before uploading.`);
+      continue;
+    }
+    const roleCode = matched?.code ?? (target || sheetCode);
+    const existing = matched ?? (await prisma.assessmentTrack.findUnique({ where: { code: roleCode } }));
     if (existing) {
       await prisma.assessmentTrack.update({
         where: { id: existing.id },
@@ -630,6 +640,7 @@ export async function importQuestionSheet(
         },
       });
       tracks.set(roleCode, existing.id);
+      tracks.set(sheetCode, existing.id);
       trackNames.set(existing.id, `${roleName} — ${level}`);
       if (testMin) trackDurations.set(existing.id, testMin);
     } else {
@@ -645,6 +656,7 @@ export async function importQuestionSheet(
         },
       });
       tracks.set(roleCode, created.id);
+      tracks.set(sheetCode, created.id);
       trackNames.set(created.id, `${roleName} — ${level}`);
       if (testMin) trackDurations.set(created.id, testMin);
       seenRole += 1;
@@ -654,9 +666,14 @@ export async function importQuestionSheet(
   for (const { sheet, line: sheetLine, row } of rows) {
     const line = `${sheet} row ${sheetLine}`;
     const moduleName = cell(row, "Module") || "ROLE";
-    const roleCode = cell(row, "Role_Code", "Track_ID") || target;
+    const sheetCode = cell(row, "Role_Code", "Track_ID") || target;
     const roleName = cell(row, "Role_Name", "Role");
     const level = cell(row, "Level");
+    const matchedRole = target
+      ? await prisma.assessmentTrack.findUnique({ where: { code: target } })
+      : (await prisma.assessmentTrack.findUnique({ where: { code: sheetCode } })) ??
+        (roleName && level ? await findActiveRoleByNameLevel(prisma, roleName, level) : null);
+    const roleCode = matchedRole?.code ?? (target || sheetCode);
     const title = cell(row, "Title");
     const prompt = cell(row, "Question", "Prompt");
     const testMin = parseTestMinutes(cell(row, "Test_Min", "Paper_Min", "Duration_Min"));
@@ -685,18 +702,23 @@ export async function importQuestionSheet(
             },
           });
         }
-      } else if (roleName && level) {
-        const created = await prisma.assessmentTrack.create({
-          data: {
-            code: roleCode,
-            roleName,
-            level,
-            status: "ACTIVE",
-            durationMin: testMin ?? 60,
-          },
-        });
-        trackId = created.id;
-        seenRole += 1;
+      } else if (roleName && level && !isPlaceholderRoleCode(roleCode)) {
+        const sameRole = await findActiveRoleByNameLevel(prisma, roleName, level);
+        if (sameRole) {
+          trackId = sameRole.id;
+        } else {
+          const created = await prisma.assessmentTrack.create({
+            data: {
+              code: roleCode,
+              roleName,
+              level,
+              status: "ACTIVE",
+              durationMin: testMin ?? 60,
+            },
+          });
+          trackId = created.id;
+          seenRole += 1;
+        }
       } else {
         result.errors.push(`${line}: unknown role ${roleCode}. Add Role_Name and Level on that row.`);
         continue;
@@ -774,11 +796,12 @@ export async function importQuestionSheet(
 
   const briefingByCode = new Map<string, string[]>();
   for (const { row } of briefingSheetRows(buffer)) {
-    const code = cell(row, "Role_Code", "Track_ID") || target;
+    const sheetCode = cell(row, "Role_Code", "Track_ID") || target;
     const section = cell(row, "Section", "Heading");
     const content = cell(row, "Content", "Text", "Body", "Scenario");
-    if (!code || (!section && !content)) continue;
-    if (target && code !== target) continue;
+    if (!sheetCode || (!section && !content)) continue;
+    const code = target || sheetCode;
+    if (!tracks.has(code)) continue;
     const lines = briefingByCode.get(code) ?? [];
     if (section) lines.push(section);
     if (content) lines.push(content, "");
@@ -829,7 +852,11 @@ export async function importQuestionSheet(
   }
 
   result.roles = seenRole;
-  result.roleCodes = [...tracks.keys()];
+  result.roleCodes = [
+    ...new Set(
+      [...tracks.keys()].filter((code) => !isPlaceholderRoleCode(code)),
+    ),
+  ];
   result.importedSourceIds = [...new Set([...sections.values()].flatMap((section) => section.sourceIds))];
 
   const importedCodes = [...tracks.keys()];

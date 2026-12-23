@@ -3,6 +3,7 @@ import { anthropicApiKey } from "./env";
 import { parseJson } from "./json";
 import { isAutoMarked } from "./module-score";
 import { refreshTestScore } from "./test-score";
+import { isInviteExpired } from "./invite-expiry";
 
 const MODEL = "claude-sonnet-5-5";
 
@@ -103,6 +104,16 @@ export async function scoreAttemptWithClaude(
     where: { id: attemptId },
     include: {
       responses: { include: { task: true } },
+      invite: { select: { completeBy: true } },
+      candidate: {
+        select: {
+          invites: {
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { completeBy: true },
+          },
+        },
+      },
       assessmentVersion: {
         include: {
           tasks: { orderBy: { sequence: "asc" }, include: { key: true } },
@@ -114,7 +125,10 @@ export async function scoreAttemptWithClaude(
     },
   });
   if (!attempt) throw new Error("Attempt not found.");
-  if (attempt.status !== "SUBMITTED") {
+  if (
+    attempt.status !== "SUBMITTED" &&
+    !isInviteExpired(attempt.invite?.completeBy ?? attempt.candidate.invites[0]?.completeBy)
+  ) {
     throw new Error("Claude can score a test only after the candidate submits it.");
   }
 

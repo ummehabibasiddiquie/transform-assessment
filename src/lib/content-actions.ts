@@ -7,6 +7,8 @@ import { audit } from "@/lib/audit";
 import { requireStaff } from "@/lib/access";
 import { cloneAssessmentVersion, getOrCreateDraft } from "@/lib/versioning";
 import { createBlankPaper, createNamedPaper, designerUrl } from "@/lib/papers";
+import { ensureDefaultRounds } from "@/lib/interview-setup";
+import { trackRoleLabel } from "@/lib/assemble";
 import { parseChoices } from "@/lib/question-shape";
 import { optionsJsonFor } from "@/lib/question-sheet";
 
@@ -61,11 +63,12 @@ export async function deleteRolePaper(formData: FormData) {
   const paper = await prisma.assessment.findUnique({
     where: { id: paperId },
     include: {
+      roleVersion: { select: { role: { select: { name: true } } } },
       versions: {
         include: {
           invites: { select: { id: true }, take: 1 },
           attempts: { select: { id: true }, take: 1 },
-          tasks: { select: { id: true, responses: { select: { id: true }, take: 1 } } },
+          tasks: { select: { id: true, sourceId: true, responses: { select: { id: true }, take: 1 } } },
         },
       },
     },
@@ -79,6 +82,22 @@ export async function deleteRolePaper(formData: FormData) {
       version.attempts.length > 0 ||
       version.tasks.some((task) => task.responses.length > 0),
   );
+  const sourceIds = [
+    ...new Set(
+      paper.versions.flatMap((version) => version.tasks.map((task) => task.sourceId.trim()).filter(Boolean)),
+    ),
+  ];
+  if (trackCode && sourceIds.length > 0) {
+    const track = await prisma.assessmentTrack.findUnique({
+      where: { code: trackCode },
+      select: { id: true },
+    });
+    if (track) {
+      await prisma.bankItem.deleteMany({
+        where: { trackId: track.id, sourceId: { in: sourceIds } },
+      });
+    }
+  }
   if (used) {
     await prisma.assessment.update({
       where: { id: paper.id },
@@ -104,6 +123,14 @@ export async function deleteRolePaper(formData: FormData) {
     entityId: paper.id,
     metadata: { name: paper.name, archived: used },
   });
+  if (trackCode) {
+    const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
+    if (track) await ensureDefaultRounds(prisma, track.id);
+  } else {
+    const tracks = await prisma.assessmentTrack.findMany({ where: { status: "ACTIVE" } });
+    const track = tracks.find((item) => trackRoleLabel(item) === paper.roleVersion.role.name);
+    if (track) await ensureDefaultRounds(prisma, track.id);
+  }
   redirect(`${back}?saved=` + encodeURIComponent("Assessment deleted."));
 }
 

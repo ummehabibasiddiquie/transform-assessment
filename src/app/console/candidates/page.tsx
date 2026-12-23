@@ -4,7 +4,7 @@ import { CandidateTable } from "@/components/CandidateTable";
 import { requireStaff } from "@/lib/access";
 import { can } from "@/lib/permissions";
 import { ensureHrExecutiveTracks, trackLabel } from "@/lib/hr-rounds";
-import { currentRoundLabel, trackForCandidate } from "@/lib/round-pipeline";
+import { currentRoundLabel, roundsForCandidate, trackForCandidate } from "@/lib/round-pipeline";
 import { ensureDefaultRounds } from "@/lib/interview-setup";
 import { ensureHiringProcess, ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
 
@@ -33,6 +33,7 @@ export default async function CandidatesPage({
               OR: [
                 { status: statusFilter || { in: submittedStatuses } },
                 { roundRecords: { some: { interviewerId: staff.userId } } },
+                { invites: { some: { completeBy: { lt: new Date(Date.now() - 60_000) } } } },
               ],
             }
           : statusFilter
@@ -84,18 +85,28 @@ export default async function CandidatesPage({
       if (!track) return [candidate.id, "—"] as const;
       await ensureHiringProcess(prisma, track);
       await ensureDefaultRounds(prisma, track.id);
-      const rounds = await prisma.interviewRound.findMany({
-        where: { trackId: track.id },
-        orderBy: { sortOrder: "asc" },
-        select: { id: true, name: true, sortOrder: true },
-      });
+      const rounds = roundsForCandidate(
+        await prisma.interviewRound.findMany({
+          where: { trackId: track.id },
+          orderBy: { sortOrder: "asc" },
+          select: { id: true, name: true, sortOrder: true, kind: true },
+        }),
+        candidate.invites.length > 0,
+      );
       const ready =
         candidate.status === "DECIDED" ||
         candidate.attempts[0]?.status === "SUBMITTED" ||
         candidate.invites.length === 0;
       return [
         candidate.id,
-        ready ? currentRoundLabel(rounds, candidate.roundRecords, candidate.status === "DECIDED") : "—",
+        ready
+          ? currentRoundLabel(
+              rounds,
+              candidate.roundRecords,
+              candidate.status === "DECIDED",
+              candidate.attempts[0]?.status === "SUBMITTED",
+            )
+          : "—",
       ] as const;
     }),
   );

@@ -439,84 +439,10 @@ function sum(values: number[]) {
   return values.reduce((total, value) => total + value, 0);
 }
 
-const REPLACEABLE = new Set([
-  "Round 1 · Assessment review",
-  "Round 2 · One-to-one interview",
-  "Interview round",
-  "Practical record",
-  "Further round",
-]);
+// Roles and rounds now live in the database. These calls stay so existing pages
+// can keep calling them, and they leave saved roles and rounds unchanged.
+export async function ensureSysAdminTracks(_prisma: PrismaClient) {}
 
-export async function ensureSysAdminTracks(prisma: PrismaClient) {
-  for (const item of SYSADMIN_TRACKS) {
-    await prisma.assessmentTrack.upsert({
-      where: { code: item.code },
-      update: {
-        roleName: item.roleName,
-        level: item.level,
-        paperKind: "ROUNDS",
-        status: "ACTIVE",
-        durationMin: item.durationMin,
-      },
-      create: {
-        code: item.code,
-        roleName: item.roleName,
-        level: item.level,
-        paperKind: "ROUNDS",
-        durationMin: item.durationMin,
-        status: "ACTIVE",
-      },
-    });
-  }
-}
+export async function ensureHiringProcess(_prisma: PrismaClient, _track: { id: string; code: string }) {}
 
-export async function ensureHiringProcess(prisma: PrismaClient, track: { id: string; code: string }) {
-  const stages = processForTrack(track.code);
-  if (!stages) return;
-  const rounds = await prisma.interviewRound.findMany({
-    where: { trackId: track.id },
-    include: { records: { select: { id: true }, take: 1 } },
-    orderBy: { sortOrder: "asc" },
-  });
-  const already =
-    rounds.length === stages.length && rounds.every((round, index) => round.kind === stages[index]?.kind);
-  if (already) return;
-  const untouchedDefaults =
-    rounds.length === 0 ||
-    (rounds.every((round) => round.records.length === 0) &&
-      rounds.every((round) => !round.kind && REPLACEABLE.has(round.name)));
-  if (!untouchedDefaults) return;
-  if (rounds.length > 0) {
-    await prisma.interviewRound.deleteMany({ where: { trackId: track.id } });
-  }
-  for (const stage of stages) {
-    const created = await prisma.interviewRound.create({
-      data: {
-        trackId: track.id,
-        sortOrder: stage.sortOrder,
-        kind: stage.kind,
-        name: stage.name,
-        purpose: stage.purpose,
-      },
-    });
-    if (stage.questions.length > 0) {
-      await prisma.interviewQuestion.createMany({
-        data: stage.questions.map((prompt, index) => ({
-          roundId: created.id,
-          prompt,
-          sortOrder: index + 1,
-        })),
-      });
-    }
-  }
-}
-
-export async function ensureHiringProcesses(prisma: PrismaClient) {
-  const tracks = await prisma.assessmentTrack.findMany({
-    where: { code: { in: ["TR-HR-13", "TR-HR-JR", "TR-QA-40", "TR-SA-13", "TR-SA-JR"] } },
-    select: { id: true, code: true },
-  });
-  for (const track of tracks) {
-    await ensureHiringProcess(prisma, track);
-  }
-}
+export async function ensureHiringProcesses(_prisma: PrismaClient) {}

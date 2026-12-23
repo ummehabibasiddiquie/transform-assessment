@@ -15,8 +15,13 @@ import { ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-proces
 
 export const maxDuration = 60;
 
-export default async function InvitePage() {
+export default async function InvitePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   await requireStaff("invite");
+  const { error = "" } = await searchParams;
   await ensureHrExecutiveTracks(prisma);
   await ensureSysAdminTracks(prisma);
   await ensureHiringProcesses(prisma);
@@ -50,6 +55,7 @@ export default async function InvitePage() {
           invitation email on the candidate record.
         </p>
       )}
+      {error ? <p className="mt-4 text-sm text-staff-accent">{error}</p> : null}
       <form action={inviteCandidate} className="mt-8 space-y-5">
         <label className="block space-y-1.5">
           <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">
@@ -77,10 +83,10 @@ export default async function InvitePage() {
           completeByDefault={defaultCompleteByInput()}
         />
         <SubmitButton
-          pendingText="Saving candidate…"
+          pendingText="Inviting candidate…"
           className="rounded-md bg-staff-accent px-4 py-2.5 text-sm font-medium text-staff-bg"
         >
-          Save candidate
+          Invite candidate
         </SubmitButton>
         {tracks.length === 0 ? (
           <p className="text-sm text-staff-accent">

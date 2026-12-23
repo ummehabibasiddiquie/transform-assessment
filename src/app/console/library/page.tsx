@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireStaff } from "@/lib/access";
-import { addTrack } from "@/lib/library-actions";
+import { addTrack, saveTrackDetails } from "@/lib/library-actions";
 import { deleteRolePaper } from "@/lib/content-actions";
 import { ensureDefaultRoundsForTracks } from "@/lib/interview-setup";
 import { ensureAssessmentInvitePapers, papersForTrack } from "@/lib/papers";
@@ -57,7 +57,8 @@ export default async function LibraryPage({
         <p className="mt-3 text-sm leading-6 text-staff-body">
           Every role can have an online assessment and interview rounds. Any staff member can add
           either one. A role does not have to choose only one, and it does not need a prepared
-          description first.
+          description first. If a role has an assessment, Assessment and Assessment review stay as
+          the first two rounds. If a role has no assessment, add the rounds yourself.
         </p>
       </div>
 
@@ -80,7 +81,10 @@ export default async function LibraryPage({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="font-serif text-2xl text-staff-strong">{track.roleName}</h2>
-                    <p className="mt-1 text-sm text-staff-body">{track.level}</p>
+                    {track.level ? <p className="mt-1 text-sm text-staff-body">{track.level}</p> : null}
+                    {track.description ? (
+                      <p className="mt-2 max-w-xl whitespace-pre-wrap text-sm text-staff-body">{track.description}</p>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap gap-4">
                     <Link
@@ -103,6 +107,37 @@ export default async function LibraryPage({
                     : `${roundCount} ${roundCount === 1 ? "round" : "rounds"}.`}{" "}
                   Open Rounds to rename them or add another.
                 </p>
+                <details className="rounded-md border border-staff-line p-4">
+                  <summary className="cursor-pointer text-sm text-staff-accent">Edit role</summary>
+                  <form action={saveTrackDetails} className="mt-3 space-y-3">
+                    <input type="hidden" name="code" value={track.code} />
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <label className="block space-y-1.5">
+                        <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Role name</span>
+                        <input name="roleName" required defaultValue={track.roleName} className={inputClass} />
+                      </label>
+                      <label className="block space-y-1.5">
+                        <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Level (optional)</span>
+                        <input
+                          name="level"
+                          defaultValue={track.level}
+                          placeholder="For example Junior or Experienced"
+                          className={inputClass}
+                        />
+                      </label>
+                    </div>
+                    <label className="block space-y-1.5">
+                      <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Description</span>
+                      <textarea name="description" rows={3} defaultValue={track.description} className={inputClass} />
+                    </label>
+                    <SubmitButton
+                      pendingText="Saving role…"
+                      className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
+                    >
+                      Save role
+                    </SubmitButton>
+                  </form>
+                </details>
                 {papers.length === 0 ? (
                   <p className="text-sm text-staff-muted">No assessment uploaded for this role yet.</p>
                 ) : (
@@ -123,6 +158,8 @@ export default async function LibraryPage({
                                 {paper.hasFile || parseFileLinks(paper.fileLink).length > 0
                                   ? " · Files to open"
                                   : " · No files"}
+                                {paper.needsBlankSheet ? " · Blank Sheet" : ""}
+                                {paper.needsBlankDoc ? " · Blank Doc" : ""}
                               </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-3">
@@ -161,10 +198,14 @@ export default async function LibraryPage({
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           <input name="roleName" required placeholder="Role name, for example Operations Manager" className={inputClass} />
-          <input name="level" required placeholder="Level, for example Experienced" className={inputClass} />
+          <input name="level" placeholder="Level, optional, for example Experienced" className={inputClass} />
           <input name="code" required placeholder="Code, for example TR-OM-AI" className={inputClass} />
           <input type="hidden" name="paperKind" value="ASSESSMENT" />
         </div>
+        <label className="block space-y-1.5">
+          <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Description</span>
+          <textarea name="description" rows={3} placeholder="Optional description of the role" className={inputClass} />
+        </label>
         <SubmitButton
           pendingText="Saving role…"
           className="rounded-md bg-staff-accent px-4 py-2.5 text-sm font-medium text-staff-bg"

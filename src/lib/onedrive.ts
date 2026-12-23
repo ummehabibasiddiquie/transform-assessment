@@ -1,0 +1,376 @@
+// Parked until the Microsoft client secret and admin consent are available.
+// The live pilot uses src/lib/google-drive.ts. Keep this file unchanged for the later switch.
+import JSZip from "jszip";
+import * as XLSX from "xlsx";
+import { prisma } from "@/lib/db";
+import { candidateBlankFileName } from "@/lib/candidate-file-name";
+
+const BLANK_SHEET = "blank-sheet";
+const BLANK_DOC = "blank-doc";
+const GRAPH = "https://graph.microsoft.com/v1.0";
+
+type GraphItem = {
+  id: string;
+  name?: string;
+  webUrl?: string;
+  parentReference?: { driveId?: string };
+};
+
+type GraphLink = {
+  link?: { webUrl?: string };
+};
+
+function driveUser() {
+  return (
+    process.env.MICROSOFT_DRIVE_USER?.trim() ||
+    "ummehabiba.siddiquie@transformsolution.net"
+  );
+}
+
+function folderName() {
+  return process.env.MICROSOFT_DRIVE_FOLDER?.trim() || "CAT Files";
+}
+
+function encodedFolderPath() {
+  return folderName()
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join("/");
+}
+
+function credentials() {
+  const tenant = process.env.MICROSOFT_TENANT_ID?.trim() || "transformsolution.net";
+  const clientId = process.env.MICROSOFT_CLIENT_ID?.trim() || "";
+  const clientSecret = process.env.MICROSOFT_CLIENT_SECRET?.trim() || "";
+  const user = driveUser();
+  if (!clientId || !clientSecret || !user) return null;
+  return { tenant, clientId, clientSecret, user };
+}
+
+export function oneDriveConfigured() {
+  return credentials() != null;
+}
+
+export function assessmentNeedsBlankFiles(assessment: {
+  needsBlankSheet?: boolean | null;
+  needsBlankDoc?: boolean | null;
+}) {
+  return Boolean(assessment.needsBlankSheet || assessment.needsBlankDoc);
+}
+
+let cachedToken = "";
+let cachedTokenUntil = 0;
+
+async function accessToken() {
+  const config = credentials();
+  if (!config) return null;
+  if (cachedToken && Date.now() < cachedTokenUntil) return cachedToken;
+  const response = await fetch(
+    `https://login.microsoftonline.com/${encodeURIComponent(config.tenant)}/oauth2/v2.0/token`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        scope: "https://graph.microsoft.com/.default",
+        grant_type: "client_credentials",
+      }),
+    },
+  );
+  if (!response.ok) {
+    console.error("OneDrive sign-in failed.", await response.text());
+    return null;
+  }
+  const body = (await response.json()) as { access_token?: string; expires_in?: number };
+  if (!body.access_token) return null;
+  cachedToken = body.access_token;
+  cachedTokenUntil = Date.now() + Math.max(60, (body.expires_in ?? 3600) - 120) * 1000;
+  return cachedToken;
+}
+
+async function graph(token: string, path: string, init: RequestInit = {}) {
+  return fetch(`${GRAPH}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(init.body instanceof Uint8Array || init.body instanceof Buffer
+        ? {}
+        : { "Content-Type": "application/json" }),
+      ...(init.headers ?? {}),
+    },
+  });
+}
+
+function blankWorkbook() {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[]]), "Sheet1");
+  return XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
+}
+
+async function blankDocument() {
+  const zip = new JSZip();
+  zip.file(
+    "[Content_Types].xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`,
+  );
+  zip.file(
+    "_rels/.rels",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+  );
+  zip.file(
+    "word/document.xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p/></w:body>
+</w:document>`,
+  );
+  return Buffer.from(await zip.generateAsync({ type: "uint8array" }));
+}
+
+async function ensureFolder(token: string, user: string) {
+  const name = folderName();
+  const encodedUser = encodeURIComponent(user);
+  const encodedPath = encodedFolderPath();
+  const existing = await graph(
+    token,
+    `/users/${encodedUser}/drive/root:/${encodedPath}`,
+  );
+  if (existing.ok) return (await existing.json()) as GraphItem;
+  const created = await graph(token, `/users/${encodedUser}/drive/root/children`, {
+    method: "POST",
+    body: JSON.stringify({
+      name,
+      folder: {},
+      "@microsoft.graph.conflictBehavior": "fail",
+    }),
+  });
+  if (created.ok) return (await created.json()) as GraphItem;
+  const again = await graph(
+    token,
+    `/users/${encodedUser}/drive/root:/${encodedPath}`,
+  );
+  if (!again.ok) {
+    throw new Error("OneDrive could not open the CAT Files folder.");
+  }
+  return (await again.json()) as GraphItem;
+}
+
+async function createLink(token: string, driveId: string, itemId: string, type: "edit" | "view") {
+  for (const scope of ["anonymous", "organization"]) {
+    const response = await graph(token, `/drives/${driveId}/items/${itemId}/createLink`, {
+      method: "POST",
+      body: JSON.stringify({ type, scope }),
+    });
+    if (response.ok) {
+      const body = (await response.json()) as GraphLink;
+      if (body.link?.webUrl) return body.link.webUrl;
+    }
+  }
+  return "";
+}
+
+async function uploadBytes(
+  token: string,
+  user: string,
+  folder: GraphItem,
+  fileName: string,
+  bytes: Buffer,
+) {
+  const path = `/users/${encodeURIComponent(user)}/drive/items/${folder.id}:/${encodeURIComponent(fileName)}:/content`;
+  const uploaded = await graph(token, path, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/octet-stream",
+    },
+    body: new Uint8Array(bytes),
+  });
+  if (!uploaded.ok) {
+    throw new Error("OneDrive could not save the candidate file.");
+  }
+  return (await uploaded.json()) as GraphItem;
+}
+
+async function uploadBlankFile(
+  token: string,
+  user: string,
+  folder: GraphItem,
+  fileName: string,
+  bytes: Buffer,
+) {
+  const driveId = folder.parentReference?.driveId;
+  const item = await uploadBytes(token, user, folder, fileName, bytes);
+  const itemDrive = item.parentReference?.driveId || driveId;
+  if (!itemDrive) {
+    throw new Error("OneDrive created the file, but the file location was missing.");
+  }
+  const editUrl = await createLink(token, itemDrive, item.id, "edit");
+  if (!editUrl) {
+    throw new Error("OneDrive created the file, but could not give the candidate edit access.");
+  }
+  return { item, driveId: itemDrive, editUrl };
+}
+
+export async function storeCandidateUpload(fileName: string, bytes: Buffer) {
+  const config = credentials();
+  const token = await accessToken();
+  if (!config || !token) return false;
+  const folder = await ensureFolder(token, config.user);
+  await uploadBytes(token, config.user, folder, fileName, bytes);
+  return true;
+}
+
+export async function prepareCandidateBlankFiles(input: {
+  candidateId: string;
+  assessmentId: string;
+  candidateName: string;
+  roleName: string;
+  attemptId?: string;
+}) {
+  const assessment = await prisma.assessment.findUnique({
+    where: { id: input.assessmentId },
+    select: { id: true, needsBlankSheet: true, needsBlankDoc: true },
+  });
+  if (!assessment || !assessmentNeedsBlankFiles(assessment)) return;
+
+  const wanted = [
+    assessment.needsBlankSheet ? BLANK_SHEET : "",
+    assessment.needsBlankDoc ? BLANK_DOC : "",
+  ].filter(Boolean);
+  const existing = await prisma.candidateFile.findMany({
+    where: { candidateId: input.candidateId, templateUrl: { in: wanted } },
+  });
+  if (input.attemptId) {
+    await prisma.candidateFile.updateMany({
+      where: { candidateId: input.candidateId, attemptId: null },
+      data: { attemptId: input.attemptId },
+    });
+  }
+  const missing = wanted.filter(
+    (kind) => !existing.some((file) => file.templateUrl === kind && file.driveFileId),
+  );
+  if (missing.length === 0) return;
+
+  const config = credentials();
+  const token = await accessToken();
+  if (!config || !token) {
+    throw new Error("OneDrive is not set up, so a blank Excel or Word file cannot be created for this candidate.");
+  }
+
+  const folder = await ensureFolder(token, config.user);
+  for (const kind of missing) {
+    const excel = kind === BLANK_SHEET;
+    const fileName = candidateBlankFileName({
+      candidateName: input.candidateName,
+      roleName: input.roleName,
+      label: excel ? "Excel" : "Word",
+      extension: excel ? "xlsx" : "docx",
+    });
+    const bytes = excel ? blankWorkbook() : await blankDocument();
+    const created = await uploadBlankFile(token, config.user, folder, fileName, bytes);
+    await prisma.candidateFile.create({
+      data: {
+        candidateId: input.candidateId,
+        attemptId: input.attemptId ?? null,
+        assessmentId: assessment.id,
+        templateUrl: kind,
+        driveFileId: created.item.id,
+        fileUrl: created.editUrl,
+        fileName,
+        access: "EDIT",
+      },
+    });
+  }
+}
+
+export async function copyCandidateDriveFiles(attemptId: string) {
+  const attempt = await prisma.attempt.findUnique({
+    where: { id: attemptId },
+    include: {
+      candidate: true,
+      assessmentVersion: {
+        include: {
+          assessment: { include: { roleVersion: { include: { role: true } } } },
+        },
+      },
+    },
+  });
+  if (!attempt) return;
+  await prepareCandidateBlankFiles({
+    candidateId: attempt.candidateId,
+    assessmentId: attempt.assessmentVersion.assessment.id,
+    candidateName: attempt.candidate.name,
+    roleName: attempt.assessmentVersion.assessment.roleVersion.role.name,
+    attemptId,
+  });
+}
+
+async function lockOneFile(token: string, user: string, driveFileId: string) {
+  const encodedUser = encodeURIComponent(user);
+  const itemResponse = await graph(token, `/users/${encodedUser}/drive/items/${driveFileId}`);
+  if (!itemResponse.ok) return "";
+  const item = (await itemResponse.json()) as GraphItem;
+  const driveId = item.parentReference?.driveId;
+  if (!driveId) return item.webUrl ?? "";
+  const listed = await graph(token, `/drives/${driveId}/items/${driveFileId}/permissions`);
+  const permissions = listed.ok
+    ? ((await listed.json()) as { value?: { id: string; roles?: string[]; link?: { scope?: string } }[] }).value ?? []
+    : [];
+  for (const permission of permissions) {
+    if (!permission.link || permission.roles?.includes("read")) continue;
+    await graph(token, `/drives/${driveId}/items/${driveFileId}/permissions/${permission.id}`, {
+      method: "DELETE",
+    });
+  }
+  return (await createLink(token, driveId, driveFileId, "view")) || item.webUrl || "";
+}
+
+export async function lockCandidateDriveFiles(attemptId: string) {
+  const files = await prisma.candidateFile.findMany({
+    where: { attemptId, access: "EDIT", driveFileId: { not: "" } },
+  });
+  if (files.length === 0) return;
+  const config = credentials();
+  const token = await accessToken();
+  for (const file of files) {
+    let fileUrl = file.fileUrl;
+    if (config && token) {
+      try {
+        const viewUrl = await lockOneFile(token, config.user, file.driveFileId);
+        if (viewUrl) fileUrl = viewUrl;
+      } catch (error) {
+        console.error("OneDrive could not set the candidate file to view-only.", error);
+      }
+    }
+    await prisma.candidateFile.update({
+      where: { id: file.id },
+      data: { access: "VIEW", lockedAt: new Date(), fileUrl },
+    });
+  }
+}
+
+export async function lockExpiredCandidateFiles(attemptId: string) {
+  const attempt = await prisma.attempt.findUnique({
+    where: { id: attemptId },
+    include: { assessmentVersion: { include: { assessment: { select: { durationMin: true } } } } },
+  });
+  if (!attempt) return;
+  if (attempt.status === "SUBMITTED") {
+    await lockCandidateDriveFiles(attemptId);
+    return;
+  }
+  const duration = attempt.assessmentVersion.assessment.durationMin;
+  if (duration > 0 && Date.now() - attempt.startedAt.getTime() >= duration * 60_000) {
+    await lockCandidateDriveFiles(attemptId);
+  }
+}

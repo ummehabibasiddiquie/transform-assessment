@@ -35,7 +35,7 @@ export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
             <th className="px-4 py-3 font-medium">Invited</th>
             <th className="px-4 py-3 font-medium">Status</th>
             <th className="px-4 py-3 font-medium">Current round</th>
-            <th className="px-4 py-3 font-medium">Test score</th>
+            <th className="px-4 py-3 font-medium">Assessment score</th>
             <th className="px-4 py-3 font-medium">System view</th>
             <th className="px-4 py-3 font-medium">Decision</th>
             <th className="px-4 py-3 font-medium">Opened</th>
@@ -89,7 +89,13 @@ export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
                       : "—"}
                   </td>
                   <td className="px-4 py-3">
-                    {decision ? recommendationLabel(decision.outcome) : "—"}
+                    {decision
+                      ? decision.outcome === "STRONG_HIRE"
+                        ? "Hire"
+                        : decision.outcome === "HOLD"
+                          ? "Hold"
+                          : recommendationLabel(decision.outcome)
+                      : "—"}
                   </td>
                   <td className="px-4 py-3">
                     <Link

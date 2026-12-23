@@ -7,6 +7,7 @@ import {
   candidateOpenFiles,
   isSafeBriefingPath,
 } from "@/lib/briefing-files";
+import { isInviteExpired } from "@/lib/invite-expiry";
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -19,6 +20,12 @@ export async function GET(request: Request) {
     where: { token },
     include: { assessmentVersion: { include: { assessment: true } } },
   });
+  if (invite && isInviteExpired(invite.completeBy)) {
+    return NextResponse.json(
+      { error: "This assessment link has expired. The last date and time to complete it has passed." },
+      { status: 403 },
+    );
+  }
   const files = candidateOpenFiles(invite?.assessmentVersion.assessment ?? {});
   const match =
     files.find((item) => item === requested || briefingDisplayName(item) === requested) ??

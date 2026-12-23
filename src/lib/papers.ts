@@ -1,10 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import {
-  ensureRoleVersionForTrack,
-  publishTrackAssessmentPaper,
-  trackAssessmentPaperName,
-  trackRoleLabel,
-} from "@/lib/assemble";
+import { ensureRoleVersionForTrack, trackRoleLabel } from "@/lib/assemble";
 import { TEST_DURATION_MIN } from "@/lib/invite-email";
 
 export const CUSTOM_PAPER_ROLE = "Custom paper";
@@ -148,10 +143,7 @@ export async function papersForTrack(prisma: PrismaClient, trackCode: string) {
     },
   });
   return (roleVersion?.assessments ?? []).filter(
-    (paper) =>
-      paper.status !== "ARCHIVED" &&
-      isStaffPaper(paper.name, trackRoleLabel(track)) &&
-      paper.versions.every((version) => version.invites.length === 0),
+    (paper) => paper.status !== "ARCHIVED" && isStaffPaper(paper.name, trackRoleLabel(track)),
   );
 }
 
@@ -161,6 +153,16 @@ export async function createNamedPaper(prisma: PrismaClient, trackCode: string, 
     throw new Error("Choose an active role and level.");
   }
   const name = title.trim() || trackRoleLabel(track);
+  const existing = await prisma.assessment.findMany({
+    where: {
+      status: { not: "ARCHIVED" },
+      roleVersion: { role: { name: trackRoleLabel(track) } },
+    },
+    select: { name: true },
+  });
+  if (existing.some((paper) => paper.name.trim().toLowerCase() === name.toLowerCase())) {
+    throw new Error(`This role already has an assessment named ${name}. Use a different name.`);
+  }
   const roleVersion = await ensureRoleVersionForTrack(prisma, track);
   const assessment = await prisma.assessment.create({
     data: {
@@ -190,29 +192,6 @@ export async function ensureAssessmentInvitePapers(prisma: PrismaClient) {
     where: { status: "ACTIVE", paperKind: { notIn: ["ASSESSMENT", "ROUNDS"] } },
     data: { paperKind: "ASSESSMENT" },
   });
-  const tracks = await prisma.assessmentTrack.findMany({
-    where: { status: "ACTIVE" },
-    select: { id: true, code: true, roleName: true, level: true },
-  });
-  for (const track of tracks) {
-    const roleLabel = trackRoleLabel(track);
-    const name = trackAssessmentPaperName(track);
-    const published = await prisma.assessmentVersion.findFirst({
-      where: {
-        status: "PUBLISHED",
-        tasks: { some: {} },
-        invites: { none: {} },
-        assessment: {
-          status: { not: "ARCHIVED" },
-          roleVersion: { role: { name: roleLabel } },
-        },
-      },
-      select: { id: true },
-    });
-    if (!published) {
-      await publishTrackAssessmentPaper(prisma, track.code);
-    }
-  }
 }
 
 export async function publishedPapersForInvite(prisma: PrismaClient) {
@@ -246,6 +225,8 @@ export async function publishedPapersForInvite(prisma: PrismaClient) {
       roleName,
       durationMin: version.assessment.durationMin,
       taskCount: version.tasks.length,
+      needsBlankSheet: version.assessment.needsBlankSheet,
+      needsBlankDoc: version.assessment.needsBlankDoc,
     };
   });
 }
@@ -255,12 +236,26 @@ export type InviteRoleOption = {
   label: string;
   defaultMin: number;
   kind: "assessment" | "rounds";
-  assessments: { id: string; label: string; durationMin: number }[];
+  assessments: {
+    id: string;
+    label: string;
+    durationMin: number;
+    needsBlankSheet?: boolean;
+    needsBlankDoc?: boolean;
+  }[];
 };
 
 export function inviteRolesFromLibrary(
   tracks: { code: string; roleName: string; level: string; durationMin: number; paperKind?: string }[],
-  papers: { value: string; label: string; roleName: string; durationMin: number; taskCount?: number }[],
+  papers: {
+    value: string;
+    label: string;
+    roleName: string;
+    durationMin: number;
+    taskCount?: number;
+    needsBlankSheet?: boolean;
+    needsBlankDoc?: boolean;
+  }[],
 ): InviteRoleOption[] {
   const roles: InviteRoleOption[] = tracks.map((track) => {
     const roleLabel = trackRoleLabel(track);
@@ -271,6 +266,8 @@ export function inviteRolesFromLibrary(
         id: paper.value,
         label: paper.label,
         durationMin: paper.durationMin,
+        needsBlankSheet: paper.needsBlankSheet,
+        needsBlankDoc: paper.needsBlankDoc,
       }));
     return {
       code: track.code,

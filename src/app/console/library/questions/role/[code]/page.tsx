@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireStaff } from "@/lib/access";
-import { importRoleQuestions } from "@/lib/library-actions";
+import { importRoleQuestions, saveAssessmentTemplate } from "@/lib/library-actions";
 import { deleteRolePaper } from "@/lib/content-actions";
 import { papersForTrack } from "@/lib/papers";
 import { briefingDisplayName, candidateOpenFiles, fileLinkLabel, parseFileLinks } from "@/lib/briefing-files";
@@ -58,9 +58,11 @@ export default async function RoleQuestionsPage({
         </p>
         {error ? <p className="mt-2 text-sm text-staff-accent">{error}</p> : null}
         {saved === "track" ? (
-          <p className="mt-2 text-sm text-staff-muted">Role saved. Add an assessment next.</p>
+          <p className="mt-2 text-sm text-staff-strong">Role saved. Add an assessment next.</p>
         ) : saved ? (
-          <p className="mt-2 text-sm text-staff-muted">{saved === "1" ? "Saved." : saved}</p>
+          <p className="mt-2 text-sm text-staff-strong">
+            {saved === "1" ? "Assessment saved." : `Assessment saved. ${saved}`}
+          </p>
         ) : null}
       </div>
 
@@ -101,6 +103,43 @@ export default async function RoleQuestionsPage({
               </ul>
             </div>
           ) : null}
+          <form action={saveAssessmentTemplate} className="space-y-2">
+            <input type="hidden" name="assessmentId" value={selected.id} />
+            <input type="hidden" name="trackCode" value={code} />
+            <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
+              Blank Google Sheet or Doc for each candidate
+            </p>
+            <label className="flex items-start gap-2 text-sm text-staff-body">
+              <input
+                type="checkbox"
+                name="needsBlankSheet"
+                defaultChecked={selected.needsBlankSheet}
+                className="mt-1"
+              />
+              <span>This assessment needs a blank Google Sheet</span>
+            </label>
+            <label className="flex items-start gap-2 text-sm text-staff-body">
+              <input
+                type="checkbox"
+                name="needsBlankDoc"
+                defaultChecked={selected.needsBlankDoc}
+                className="mt-1"
+              />
+              <span>This assessment needs a blank Google Doc</span>
+            </label>
+            <p className="text-sm text-staff-muted">
+              When this assessment is selected for a candidate, a new blank file is created for that
+              candidate and the link is added to their assessment. The next candidate gets a new blank
+              file. Tasks that need a working file are done in that given Sheet or Doc. File upload is
+              not used.
+            </p>
+            <SubmitButton
+              pendingText="Saving…"
+              className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
+            >
+              Save blank file choice
+            </SubmitButton>
+          </form>
           {selectedVersion.instructions.trim() ? (
             <div>
               <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">Briefing</p>
@@ -109,7 +148,7 @@ export default async function RoleQuestionsPage({
           ) : null}
           {selectedVersion.tasks.length === 0 ? (
             <p className="text-sm text-staff-muted">
-              This assessment has no tasks yet. Upload the Excel again with the same name.
+              This assessment has no tasks yet. Delete it and add a new assessment with a different name.
             </p>
           ) : (
             <ol className="space-y-4">
@@ -155,6 +194,8 @@ export default async function RoleQuestionsPage({
                         {paper.hasFile || parseFileLinks(paper.fileLink).length > 0
                           ? " · Files to open"
                           : " · No files"}
+                        {paper.needsBlankSheet ? " · Blank Sheet" : ""}
+                        {paper.needsBlankDoc ? " · Blank Doc" : ""}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
@@ -186,9 +227,11 @@ export default async function RoleQuestionsPage({
         <p className="text-sm leading-6 text-staff-body">
           Name it, then upload its Excel. Put File_Link on the Roles sheet only when the online
           test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in
-          the zip. Set Allow_Upload to Yes only on a task that should receive a file back. If none
-          of those are set, the candidate sees no file option. Using the same name again updates
-          that assessment only.
+          the zip. Set Allow_Upload to Yes only on a task that should receive a file back. If this
+          assessment needs a blank Google Sheet or Doc, those tasks are done in the given file and
+          upload is not used. If none of those are set, the candidate sees no file option. Each
+          assessment on this role needs its own name. A name already used on this role cannot be
+          added again.
         </p>
         <input type="hidden" name="trackCode" value={code} />
         <input type="hidden" name="mode" value="add" />
@@ -205,6 +248,24 @@ export default async function RoleQuestionsPage({
           <span className="text-xs uppercase tracking-[0.16em] text-staff-muted">Assessment file</span>
           <input type="file" name="file" accept=".xlsx,.zip" required className={inputClass} />
         </label>
+        <fieldset className="space-y-2">
+          <legend className="text-xs uppercase tracking-[0.16em] text-staff-muted">
+            Blank Google Sheet or Doc for each candidate
+          </legend>
+          <label className="flex items-start gap-2 text-sm text-staff-body">
+            <input type="checkbox" name="needsBlankSheet" className="mt-1" />
+            <span>This assessment needs a blank Google Sheet</span>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-staff-body">
+            <input type="checkbox" name="needsBlankDoc" className="mt-1" />
+            <span>This assessment needs a blank Google Doc</span>
+          </label>
+          <p className="text-sm text-staff-muted">
+            Tick these only when the candidate must work in a Google Sheet or Google Doc. Each candidate
+            receives a new blank file. The file from an earlier candidate is not reused. Tasks that need
+            a working file are done in that given file. File upload is not used.
+          </p>
+        </fieldset>
         <p className="text-sm">
           <a
             href={`/console/library/question-template?role=${code}`}

@@ -6,7 +6,7 @@ import { requireStaff } from "@/lib/access";
 import { audit } from "@/lib/audit";
 import { importContentLibrary } from "@/lib/library-import";
 import { parseChoices } from "@/lib/question-shape";
-import { parseTestMinutes } from "@/lib/assemble";
+import { assessmentNameTaken, findActiveRoleByNameLevel, parseTestMinutes, trackRoleLabel } from "@/lib/assemble";
 import { mkdir, writeFile } from "fs/promises";
 import path from "path";
 import JSZip from "jszip";
@@ -101,13 +101,24 @@ export async function addTrack(formData: FormData) {
   const roleName = String(formData.get("roleName") ?? "").trim();
   const level = String(formData.get("level") ?? "").trim();
   const code = String(formData.get("code") ?? "").trim();
-  if (!roleName || !level || !code) {
-    redirect("/console/library?error=" + encodeURIComponent("Role, level, and code are required."));
+  const description = String(formData.get("description") ?? "").trim();
+  if (!roleName || !code) {
+    redirect("/console/library?error=" + encodeURIComponent("Role name and code are required."));
+  }
+  const existingCode = await prisma.assessmentTrack.findUnique({ where: { code } });
+  const duplicate = await findActiveRoleByNameLevel(prisma, roleName, level, existingCode?.code ?? "");
+  if (duplicate) {
+    redirect(
+      "/console/library?error=" +
+        encodeURIComponent(
+          `${trackRoleLabel({ roleName, level })} already exists. Add the assessment on that role.`,
+        ),
+    );
   }
   const track = await prisma.assessmentTrack.upsert({
     where: { code },
-    update: { roleName, level, paperKind: "ASSESSMENT", status: "ACTIVE" },
-    create: { code, roleName, level, paperKind: "ASSESSMENT", status: "ACTIVE" },
+    update: { roleName, level, description, status: "ACTIVE" },
+    create: { code, roleName, level, description, paperKind: "ASSESSMENT", status: "ACTIVE" },
   });
   await ensureDefaultRounds(prisma, track.id);
   await audit({
@@ -118,6 +129,60 @@ export async function addTrack(formData: FormData) {
     metadata: { roleName, level },
   });
   redirect(`/console/library/questions/role/${encodeURIComponent(track.code)}?saved=track`);
+}
+
+export async function saveTrackDetails(formData: FormData) {
+  const staff = await requireStaff("editAssessment");
+  const code = String(formData.get("code") ?? "").trim();
+  const roleName = String(formData.get("roleName") ?? "").trim();
+  const level = String(formData.get("level") ?? "").trim();
+  const description = String(formData.get("description") ?? "").trim();
+  if (!roleName) {
+    redirect("/console/library?error=" + encodeURIComponent("Role name is required."));
+  }
+  const track = await prisma.assessmentTrack.findUnique({ where: { code } });
+  if (!track) {
+    redirect("/console/library?error=" + encodeURIComponent("That role was not found."));
+  }
+  const duplicate = await findActiveRoleByNameLevel(prisma, roleName, level, code);
+  if (duplicate) {
+    redirect(
+      "/console/library?error=" +
+        encodeURIComponent(
+          `${trackRoleLabel({ roleName, level })} already exists. Keep one role for that name and level.`,
+        ),
+    );
+  }
+  await prisma.assessmentTrack.update({
+    where: { code },
+    data: { roleName, level, description },
+  });
+  await audit({
+    actorId: staff.userId,
+    action: "EDIT_TRACK",
+    entity: "AssessmentTrack",
+    entityId: code,
+    metadata: { roleName, level },
+  });
+  redirect("/console/library?saved=" + encodeURIComponent("Role details saved."));
+}
+
+export async function saveAssessmentTemplate(formData: FormData) {
+  await requireStaff("editAssessment");
+  const assessmentId = String(formData.get("assessmentId") ?? "").trim();
+  const trackCode = String(formData.get("trackCode") ?? "").trim();
+  const needsBlankSheet = String(formData.get("needsBlankSheet") ?? "") === "on";
+  const needsBlankDoc = String(formData.get("needsBlankDoc") ?? "") === "on";
+  const back = `/console/library/questions/role/${encodeURIComponent(trackCode)}?assessment=${encodeURIComponent(assessmentId)}`;
+  const assessment = await prisma.assessment.findUnique({ where: { id: assessmentId } });
+  if (!assessment) {
+    redirect(back + "&error=" + encodeURIComponent("That assessment was not found."));
+  }
+  await prisma.assessment.update({
+    where: { id: assessmentId },
+    data: { needsBlankSheet, needsBlankDoc },
+  });
+  redirect(back + "&saved=" + encodeURIComponent("Blank file choice saved."));
 }
 
 export async function saveTrackDuration(formData: FormData) {
@@ -145,6 +210,8 @@ export async function saveTrackDuration(formData: FormData) {
 export async function importRoleQuestions(formData: FormData) {
   const staff = await requireStaff("editAssessment");
   const file = formData.get("file");
+  const needsBlankSheet = String(formData.get("needsBlankSheet") ?? "") === "on";
+  const needsBlankDoc = String(formData.get("needsBlankDoc") ?? "") === "on";
   if (!(file instanceof File) || file.size === 0) {
     redirect("/console/library?error=" + encodeURIComponent("Choose the Excel question file."));
   }
@@ -177,6 +244,14 @@ export async function importRoleQuestions(formData: FormData) {
       redirect(
         `/console/library/questions/role/${encodeURIComponent(trackCode)}?error=` +
           encodeURIComponent("Give this assessment a name."),
+      );
+    }
+    if (await assessmentNameTaken(prisma, track, paperTitle)) {
+      redirect(
+        `/console/library/questions/role/${encodeURIComponent(trackCode)}?error=` +
+          encodeURIComponent(
+            `This role already has an assessment named ${paperTitle}. Use a different name.`,
+          ),
       );
     }
   }
@@ -225,6 +300,15 @@ export async function importRoleQuestions(formData: FormData) {
         summary.importedSourceIds,
         { hasFile: fileFlag.hasFile, briefingFile: "", fileLink },
       );
+      await prisma.assessment.update({
+        where: { id: published.assessment.id },
+        data: { needsBlankSheet, needsBlankDoc },
+      });
+      const publishedTrack = await prisma.assessmentTrack.findUnique({
+        where: { code: trackCode },
+        select: { id: true },
+      });
+      if (publishedTrack) await ensureDefaultRounds(prisma, publishedTrack.id);
       if (fileFlag.hasFile && pack.length > 0) {
         const folder = path.join(
           process.cwd(),

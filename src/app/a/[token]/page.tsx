@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { startAttempt } from "@/lib/actions";
+import { ExpiredInvite } from "@/components/ExpiredInvite";
+import { isInviteExpired } from "@/lib/invite-expiry";
 import {
   COMPANY_NAME,
   formatDuration,
@@ -8,6 +10,7 @@ import {
   HR_CONTACT_PHONE,
   TEST_DURATION_MIN,
 } from "@/lib/invite-email";
+import { candidateOpenFiles, parseFileLinks } from "@/lib/briefing-files";
 
 export default async function CandidateIntroPage({
   params,
@@ -32,17 +35,29 @@ export default async function CandidateIntroPage({
   if (!invite) notFound();
 
   const submitted = invite.attempts.some((item) => item.status === "SUBMITTED");
+  if (!submitted && isInviteExpired(invite.completeBy)) return <ExpiredInvite />;
+
   const started = invite.attempts.some((item) => item.status === "IN_PROGRESS");
   const version = invite.assessmentVersion;
   const role = version.assessment.roleVersion.role;
   const duration = formatDuration(version.assessment.durationMin || TEST_DURATION_MIN);
+  const assessment = version.assessment;
+  const hasOpenFiles =
+    candidateOpenFiles(assessment).length > 0 || parseFileLinks(assessment.fileLink).length > 0;
+  const workFileLabel =
+    assessment.needsBlankSheet && assessment.needsBlankDoc
+      ? "Google Sheet and Google Doc"
+      : assessment.needsBlankDoc
+        ? "Google Doc"
+        : assessment.needsBlankSheet
+          ? "Google Sheet"
+          : "";
 
   return (
     <main className="min-h-screen bg-paper text-ink">
       <div className="mx-auto max-w-2xl px-5 py-12 lg:py-20">
         <p className="text-xs tracking-wide text-ink-soft">{COMPANY_NAME}</p>
         <h1 className="mt-4 font-serif text-4xl tracking-tight">{role.name}</h1>
-        <p className="mt-2 text-lg text-ink-soft">{version.assessment.name}</p>
         <p className="mt-6 text-sm text-ink-soft">Hello {invite.candidate.name}.</p>
         <div className="mt-8 space-y-4 rounded-lg border border-line bg-paper-2 p-5 text-base leading-7">
           <p className="text-sm font-medium">Before you start</p>
@@ -52,6 +67,16 @@ export default async function CandidateIntroPage({
             <li>Use a stable internet connection. Keep this page open until you submit.</li>
             <li>Use a laptop or desktop if you can. A phone screen is harder for this test.</li>
             <li>Read each task carefully. Answers save as you type.</li>
+            {workFileLabel ? (
+              <li>
+                This assessment has a {workFileLabel}. After you start, use the button on the assessment
+                page. If a task asks for the working file, do it in the given {workFileLabel}. File
+                upload is not used.
+              </li>
+            ) : null}
+            {hasOpenFiles ? (
+              <li>This assessment has files to open. Use the links on the assessment page.</li>
+            ) : null}
             <li>Do not use another person, notes, or tools unless a task says you may.</li>
             <li>The questions open only after you start. You cannot change answers after you submit.</li>
           </ul>

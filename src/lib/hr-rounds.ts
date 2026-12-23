@@ -84,10 +84,11 @@ export function roundOutcomeLabel(value: string) {
   return (
     ROUND_OUTCOMES.find((item) => item.value === value)?.label ||
     ({
-      ADVANCE: "Advance",
-      FURTHER_EVIDENCE: "Further evidence",
-      DO_NOT_ADVANCE: "Do not advance",
-      REASSESS: "Reassess",
+      ADVANCE: "Proceed",
+      FURTHER_EVIDENCE: "Hold",
+      DO_NOT_ADVANCE: "Reject",
+      REASSESS: "Hold",
+      RESCHEDULE: "Hold",
     }[value] ?? "")
   );
 }
@@ -103,62 +104,8 @@ export function readRoundData(dataJson: string) {
   }
 }
 
-export async function ensureHrExecutiveTracks(prisma: PrismaClient) {
-  for (const item of HR_TRACKS) {
-    const track = await prisma.assessmentTrack.upsert({
-      where: { code: item.code },
-      update: {
-        roleName: item.roleName,
-        level: item.level,
-        paperKind: ROUNDS_ONLY,
-        status: "ACTIVE",
-        durationMin: 30,
-      },
-      create: {
-        code: item.code,
-        roleName: item.roleName,
-        level: item.level,
-        paperKind: ROUNDS_ONLY,
-        durationMin: 30,
-        status: "ACTIVE",
-      },
-    });
-    const rounds = await prisma.interviewRound.findMany({
-      where: { trackId: track.id },
-      include: { records: { select: { id: true }, take: 1 } },
-      orderBy: { sortOrder: "asc" },
-    });
-    const untouchedDefault =
-      rounds.length === 2 &&
-      rounds[0]?.name === "Round 1 · Assessment review" &&
-      rounds[1]?.name === "Round 2 · One-to-one interview" &&
-      rounds.every((round) => round.records.length === 0);
-    if (rounds.length === 0 || untouchedDefault) {
-      if (untouchedDefault) {
-        await prisma.interviewRound.deleteMany({ where: { trackId: track.id } });
-      }
-      for (const round of HR_ROUNDS) {
-        const created = await prisma.interviewRound.create({
-          data: {
-            trackId: track.id,
-            sortOrder: round.sortOrder,
-            kind: round.kind,
-            name: round.name,
-            purpose: round.purpose,
-          },
-        });
-        if (round.questions.length > 0) {
-          await prisma.interviewQuestion.createMany({
-            data: round.questions.map((prompt, index) => ({
-              roundId: created.id,
-              prompt,
-              sortOrder: index + 1,
-            })),
-          });
-        }
-      }
-    }
-  }
+export async function ensureHrExecutiveTracks(_prisma: PrismaClient) {
+  // HR Executive rounds are stored in the database and can be edited by staff.
 }
 
 export function trackLabel(track: { roleName: string; level: string }) {

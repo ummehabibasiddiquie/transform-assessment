@@ -4,9 +4,14 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { requireStaff } from "@/lib/access";
 import { audit } from "@/lib/audit";
-import { ensureDefaultRounds } from "@/lib/interview-setup";
+import {
+  ensureDefaultRounds,
+  isFixedAssessmentRound,
+  trackHasOnlineAssessment,
+} from "@/lib/interview-setup";
 import { can } from "@/lib/permissions";
 import { trackForCandidate } from "@/lib/round-pipeline";
+import { isInviteExpired } from "@/lib/invite-expiry";
 
 function setupPath(code: string, query = "") {
   return `/console/library/interview/${code}${query}`;
@@ -17,6 +22,8 @@ export async function addInterviewRound(formData: FormData) {
   const code = String(formData.get("code") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
   const purpose = String(formData.get("purpose") ?? "").trim();
+  const durationMin = optionalMinutes(formData.get("durationMin"));
+  const guidance = String(formData.get("guidance") ?? "").trim();
   const track = await prisma.assessmentTrack.findUnique({ where: { code } });
   if (!track) redirect("/console/library?error=" + encodeURIComponent("That role was not found."));
   if (!name) redirect(setupPath(code, "?error=" + encodeURIComponent("Give the round a name.")));
@@ -31,6 +38,9 @@ export async function addInterviewRound(formData: FormData) {
       sortOrder: (last?.sortOrder ?? 0) + 1,
       name,
       purpose,
+      kind: "GENERAL",
+      durationMin,
+      guidance,
     },
   });
   await audit({
@@ -49,11 +59,144 @@ export async function saveInterviewRound(formData: FormData) {
   const roundId = String(formData.get("roundId") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
   const purpose = String(formData.get("purpose") ?? "").trim();
+  const durationMin = optionalMinutes(formData.get("durationMin"));
+  const guidance = String(formData.get("guidance") ?? "").trim();
   if (!name) redirect(setupPath(code, "?error=" + encodeURIComponent("Give the round a name.")));
+  const round = await prisma.interviewRound.findUnique({
+    where: { id: roundId },
+    include: { track: true },
+  });
+  if (!round || round.track.code !== code) {
+    redirect(setupPath(code, "?error=" + encodeURIComponent("That round was not found.")));
+  }
+  const fixed =
+    isFixedAssessmentRound(round.kind) && (await trackHasOnlineAssessment(prisma, round.track));
   await prisma.interviewRound.update({
     where: { id: roundId },
-    data: { name, purpose },
+    data: {
+      name: fixed ? round.name : name,
+      purpose,
+      durationMin,
+      guidance,
+    },
   });
+  redirect(setupPath(code, "?saved=round"));
+}
+
+function optionalMinutes(value: FormDataEntryValue | null) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const minutes = Number(raw);
+  if (!Number.isInteger(minutes) || minutes < 1) return null;
+  return minutes;
+}
+
+export async function moveInterviewRound(formData: FormData) {
+  await requireStaff("editAssessment");
+  const code = String(formData.get("code") ?? "").trim();
+  const roundId = String(formData.get("roundId") ?? "").trim();
+  const direction = String(formData.get("direction") ?? "");
+  const round = await prisma.interviewRound.findUnique({
+    where: { id: roundId },
+    include: { track: true },
+  });
+  if (!round || round.track.code !== code) {
+    redirect(setupPath(code, "?error=" + encodeURIComponent("That round was not found.")));
+  }
+  const rounds = await prisma.interviewRound.findMany({
+    where: { trackId: round.trackId },
+    orderBy: { sortOrder: "asc" },
+  });
+  const locked = await trackHasOnlineAssessment(prisma, round.track);
+  if (locked && isFixedAssessmentRound(round.kind)) {
+    redirect(
+      setupPath(code, "?error=" + encodeURIComponent("Assessment and Assessment review stay as round 1 and round 2.")),
+    );
+  }
+  const index = rounds.findIndex((item) => item.id === round.id);
+  const targetIndex = direction === "up" ? index - 1 : index + 1;
+  const target = rounds[targetIndex];
+  if (locked && target && isFixedAssessmentRound(target.kind)) {
+    redirect(
+      setupPath(code, "?error=" + encodeURIComponent("Other rounds stay after Assessment and Assessment review.")),
+    );
+  }
+  if (target) {
+    await prisma.$transaction([
+      prisma.interviewRound.update({ where: { id: round.id }, data: { sortOrder: -1 } }),
+      prisma.interviewRound.update({ where: { id: target.id }, data: { sortOrder: round.sortOrder } }),
+      prisma.interviewRound.update({ where: { id: round.id }, data: { sortOrder: target.sortOrder } }),
+    ]);
+  }
+  redirect(setupPath(code, "?saved=round"));
+}
+
+export async function addRoundCriterion(formData: FormData) {
+  await requireStaff("editAssessment");
+  const code = String(formData.get("code") ?? "").trim();
+  const roundId = String(formData.get("roundId") ?? "").trim();
+  const label = String(formData.get("label") ?? "").trim();
+  const guidance = String(formData.get("guidance") ?? "").trim();
+  const skillTag = String(formData.get("skillTag") ?? "").trim();
+  const maxRaw = String(formData.get("maxScore") ?? "").trim();
+  const maxScore = maxRaw ? Number(maxRaw) : null;
+  if (!label) redirect(setupPath(code, "?error=" + encodeURIComponent("Give the criterion a name.")));
+  const round = await prisma.interviewRound.findUnique({ where: { id: roundId }, include: { track: true } });
+  if (!round || round.track.code !== code) {
+    redirect(setupPath(code, "?error=" + encodeURIComponent("That round was not found.")));
+  }
+  const last = await prisma.roundCriterion.findFirst({
+    where: { roundId },
+    orderBy: { sortOrder: "desc" },
+  });
+  const base = label.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "criterion";
+  let name = base;
+  let suffix = 2;
+  while (await prisma.roundCriterion.findUnique({ where: { roundId_name: { roundId, name } } })) {
+    name = `${base}_${suffix}`;
+    suffix += 1;
+  }
+  await prisma.roundCriterion.create({
+    data: {
+      roundId,
+      name,
+      label,
+      guidance,
+      skillTag,
+      maxScore: maxScore != null && Number.isFinite(maxScore) && maxScore > 0 ? maxScore : null,
+      sortOrder: (last?.sortOrder ?? 0) + 1,
+    },
+  });
+  redirect(setupPath(code, "?saved=round"));
+}
+
+export async function saveRoundCriterion(formData: FormData) {
+  await requireStaff("editAssessment");
+  const code = String(formData.get("code") ?? "").trim();
+  const criterionId = String(formData.get("criterionId") ?? "").trim();
+  const label = String(formData.get("label") ?? "").trim();
+  const guidance = String(formData.get("guidance") ?? "").trim();
+  const skillTag = String(formData.get("skillTag") ?? "").trim();
+  const maxRaw = String(formData.get("maxScore") ?? "").trim();
+  const maxScore = maxRaw ? Number(maxRaw) : null;
+  if (!label) redirect(setupPath(code, "?error=" + encodeURIComponent("Give the criterion a name.")));
+  await prisma.roundCriterion.update({
+    where: { id: criterionId },
+    data: {
+      label,
+      guidance,
+      skillTag,
+      maxScore: maxScore != null && Number.isFinite(maxScore) && maxScore > 0 ? maxScore : null,
+    },
+  });
+  redirect(setupPath(code, "?saved=round"));
+}
+
+export async function deleteRoundCriterion(formData: FormData) {
+  await requireStaff("editAssessment");
+  const code = String(formData.get("code") ?? "").trim();
+  const criterionId = String(formData.get("criterionId") ?? "").trim();
+  await prisma.roundCriterion.delete({ where: { id: criterionId } });
   redirect(setupPath(code, "?saved=round"));
 }
 
@@ -67,6 +210,14 @@ export async function deleteInterviewRound(formData: FormData) {
   });
   if (!round || round.track.code !== code) {
     redirect(setupPath(code, "?error=" + encodeURIComponent("That round was not found.")));
+  }
+  if (isFixedAssessmentRound(round.kind) && (await trackHasOnlineAssessment(prisma, round.track))) {
+    redirect(
+      setupPath(
+        code,
+        "?error=" + encodeURIComponent("Assessment and Assessment review stay while this role has an assessment."),
+      ),
+    );
   }
   const count = await prisma.interviewRound.count({ where: { trackId: round.trackId } });
   if (count <= 1) {
@@ -105,13 +256,14 @@ export async function addInterviewQuestion(formData: FormData) {
   const code = String(formData.get("code") ?? "").trim();
   const roundId = String(formData.get("roundId") ?? "").trim();
   const prompt = String(formData.get("prompt") ?? "").trim();
+  const skillTag = String(formData.get("skillTag") ?? "").trim();
   if (!prompt) redirect(setupPath(code, "?error=" + encodeURIComponent("Write the suggested question.")));
   const last = await prisma.interviewQuestion.findFirst({
     where: { roundId },
     orderBy: { sortOrder: "desc" },
   });
   await prisma.interviewQuestion.create({
-    data: { roundId, prompt, sortOrder: (last?.sortOrder ?? 0) + 1 },
+    data: { roundId, prompt, skillTag, sortOrder: (last?.sortOrder ?? 0) + 1 },
   });
   await audit({
     actorId: staff.userId,
@@ -175,8 +327,8 @@ export async function assignCandidateRound(formData: FormData) {
   }
   await prisma.candidateRoundRecord.upsert({
     where: { candidateId_roundId: { candidateId, roundId } },
-    update: { interviewerId },
-    create: { candidateId, roundId, interviewerId },
+    update: { interviewerId, interviewerName: interviewer.name },
+    create: { candidateId, roundId, interviewerId, interviewerName: interviewer.name },
   });
   await audit({
     actorId: staff.userId,
@@ -195,27 +347,27 @@ export async function saveCandidateRound(formData: FormData) {
   const loaded = await candidateTrack(candidateId);
   const round = await prisma.interviewRound.findUnique({
     where: { id: roundId },
-    include: { track: true },
+    include: { track: true, criteria: true },
   });
   const existing = await prisma.candidateRoundRecord.findUnique({
     where: { candidateId_roundId: { candidateId, roundId } },
   });
   const roundsOnly = (loaded?.candidate.invites.length ?? 0) === 0;
   const submitted = loaded?.candidate.attempts[0]?.status === "SUBMITTED";
+  const linkExpired = isInviteExpired(loaded?.candidate.invites[0]?.completeBy);
   if (!loaded?.candidate || !loaded.track || !round || round.trackId !== loaded.track.id) {
     redirect(`/console/candidates/${candidateId}?error=` + encodeURIComponent("That round was not found."));
   }
-  if (!roundsOnly && !submitted) {
+  if (!roundsOnly && !submitted && !linkExpired) {
     redirect(
       `/console/candidates/${candidateId}?error=` +
         encodeURIComponent("Round feedback starts after the test is submitted."),
     );
   }
-  const assignedToStaff = existing?.interviewerId === staff.userId;
-  if (!can(staff.role, "decide") && !assignedToStaff) {
+  if (!can(staff.role, "viewCandidates")) {
     redirect(
       `/console/candidates/${candidateId}?error=` +
-        encodeURIComponent("This round is assigned to another interviewer."),
+        encodeURIComponent("You cannot save feedback for this round."),
     );
   }
   if (!loaded.candidate.trackCode) {
@@ -224,27 +376,61 @@ export async function saveCandidateRound(formData: FormData) {
       data: { trackCode: loaded.track.code },
     });
   }
+  const earlierReject = await prisma.candidateRoundRecord.findFirst({
+    where: {
+      candidateId,
+      outcome: { in: ["REJECT", "DO_NOT_ADVANCE"] },
+      round: { trackId: round.trackId, sortOrder: { lt: round.sortOrder } },
+    },
+  });
+  if (earlierReject) {
+    redirect(
+      `/console/candidates/${candidateId}?error=` +
+        encodeURIComponent("An earlier round was rejected, so this pipeline has stopped."),
+    );
+  }
   const candidate = loaded.candidate;
   const notes = String(formData.get("notes") ?? "").trim();
-  let outcome = String(formData.get("outcome") ?? "").trim();
+  const submittedOutcome = String(formData.get("outcome") ?? "").trim();
+  const outcomeMap: Record<string, string> = {
+    PROCEED: "PROCEED",
+    ADVANCE: "PROCEED",
+    HOLD: "HOLD",
+    FURTHER_EVIDENCE: "HOLD",
+    REASSESS: "HOLD",
+    RESCHEDULE: "HOLD",
+    REJECT: "REJECT",
+    DO_NOT_ADVANCE: "REJECT",
+  };
+  const outcome = outcomeMap[submittedOutcome] ?? "";
   const ratingRaw = String(formData.get("rating") ?? "").trim();
   const rating = ratingRaw ? Number(ratingRaw) : null;
-  const data: Record<string, string> = {};
-  for (const [key, value] of formData.entries()) {
-    if (!key.startsWith("field-")) continue;
-    data[key.slice(6)] = String(value).trim();
+  const interviewerName = String(formData.get("interviewerName") ?? "").trim();
+  let data: Record<string, unknown> = {};
+  try {
+    data = JSON.parse(existing?.dataJson || "{}") as Record<string, unknown>;
+  } catch {
+    data = {};
   }
-  if (!outcome) {
-    const { suggestedOutcome } = await import("@/lib/hiring-process");
-    outcome = suggestedOutcome(loaded.track.code, round.kind, loaded.track.level, data)?.outcome ?? "";
+  if (
+    existing?.outcome &&
+    existing.outcome !== outcome &&
+    !["PROCEED", "HOLD", "REJECT", ""].includes(existing.outcome) &&
+    !data.legacyOutcome
+  ) {
+    data.legacyOutcome = existing.outcome;
   }
-  await prisma.candidateRoundRecord.upsert({
+  const recordedAt = new Date();
+  const savedRating = rating != null && Number.isFinite(rating) && rating >= 1 && rating <= 5 ? Math.round(rating) : null;
+  const saved = await prisma.candidateRoundRecord.upsert({
     where: { candidateId_roundId: { candidateId, roundId } },
     update: {
       notes,
       outcome,
-      rating: rating != null && Number.isFinite(rating) ? Math.round(rating) : null,
+      rating: savedRating,
       dataJson: JSON.stringify(data),
+      interviewerName: interviewerName || existing?.interviewerName || "",
+      recordedAt,
       updatedById: staff.userId,
     },
     create: {
@@ -252,11 +438,31 @@ export async function saveCandidateRound(formData: FormData) {
       roundId,
       notes,
       outcome,
-      rating: rating != null && Number.isFinite(rating) ? Math.round(rating) : null,
+      rating: savedRating,
       dataJson: JSON.stringify(data),
+      interviewerName,
+      interviewerId: existing?.interviewerId ?? null,
+      recordedAt,
       updatedById: staff.userId,
     },
   });
+  for (const criterion of round.criteria) {
+    const raw = String(formData.get(`criterion-${criterion.id}`) ?? "").trim();
+    if (!raw) {
+      await prisma.roundCriterionScore.deleteMany({
+        where: { recordId: saved.id, criterionId: criterion.id },
+      });
+      continue;
+    }
+    const score = Number(raw);
+    if (!Number.isFinite(score)) continue;
+    const capped = criterion.maxScore != null ? Math.min(Math.max(score, 0), criterion.maxScore) : Math.max(score, 0);
+    await prisma.roundCriterionScore.upsert({
+      where: { recordId_criterionId: { recordId: saved.id, criterionId: criterion.id } },
+      update: { score: capped },
+      create: { recordId: saved.id, criterionId: criterion.id, score: capped },
+    });
+  }
   if (roundsOnly && candidate.status !== "DECIDED") {
     await prisma.candidate.update({
       where: { id: candidateId },

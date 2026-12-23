@@ -128,6 +128,56 @@ export function trackRoleLabel(track: { roleName: string; level: string }) {
   return `${track.roleName} — ${track.level}`;
 }
 
+export async function assessmentNameTaken(
+  prisma: PrismaClient,
+  track: { roleName: string; level: string },
+  paperName: string,
+) {
+  const name = paperName.trim().toLowerCase();
+  if (!name) return false;
+  const papers = await prisma.assessment.findMany({
+    where: {
+      status: { not: "ARCHIVED" },
+      roleVersion: { role: { name: trackRoleLabel(track) } },
+    },
+    select: { name: true },
+  });
+  return papers.some((paper) => paper.name.trim().toLowerCase() === name);
+}
+
+function roleKey(value: string) {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export function sameRoleLevel(
+  left: { roleName: string; level: string },
+  right: { roleName: string; level: string },
+) {
+  return roleKey(left.roleName) === roleKey(right.roleName) && roleKey(left.level) === roleKey(right.level);
+}
+
+export function isPlaceholderRoleCode(code: string) {
+  const value = code.trim();
+  return /^<[^>]+>$/.test(value) || /^role_code$/i.test(value);
+}
+
+export async function findActiveRoleByNameLevel(
+  prisma: PrismaClient,
+  roleName: string,
+  level: string,
+  exceptCode = "",
+) {
+  const tracks = await prisma.assessmentTrack.findMany({
+    where: { status: "ACTIVE" },
+    select: { id: true, code: true, roleName: true, level: true },
+  });
+  return (
+    tracks.find(
+      (track) => track.code !== exceptCode && sameRoleLevel(track, { roleName, level }),
+    ) ?? null
+  );
+}
+
 export async function ensureRoleVersionForTrack(
   prisma: PrismaClient,
   track: {
@@ -316,6 +366,9 @@ export async function publishNamedAssessmentPaper(
   }
   const name = paperName.trim();
   if (!name) throw new Error("Give this assessment a name.");
+  if (await assessmentNameTaken(prisma, track, name)) {
+    throw new Error(`This role already has an assessment named ${name}. Use a different name.`);
+  }
   const ids = [...new Set(sourceIds.map((id) => id.trim()).filter(Boolean))];
   const items = await prisma.bankItem.findMany({
     where: {
@@ -338,33 +391,17 @@ export async function publishNamedAssessmentPaper(
       : ""
     : track.briefingFile || "";
   const fileLink = fileOptions?.fileLink?.trim() ?? "";
-  let assessment = await prisma.assessment.findFirst({
-    where: { roleVersionId: roleVersion.id, name, status: { not: "ARCHIVED" } },
+  const assessment = await prisma.assessment.create({
+    data: {
+      roleVersionId: roleVersion.id,
+      name,
+      durationMin: track.durationMin || TEST_DURATION_MIN,
+      briefingFile,
+      hasFile,
+      fileLink,
+      status: "PUBLISHED",
+    },
   });
-  if (!assessment) {
-    assessment = await prisma.assessment.create({
-      data: {
-        roleVersionId: roleVersion.id,
-        name,
-        durationMin: track.durationMin || TEST_DURATION_MIN,
-        briefingFile,
-        hasFile,
-        fileLink,
-        status: "PUBLISHED",
-      },
-    });
-  } else {
-    await prisma.assessment.update({
-      where: { id: assessment.id },
-      data: {
-        durationMin: track.durationMin || TEST_DURATION_MIN,
-        briefingFile,
-        hasFile,
-        fileLink,
-        status: "PUBLISHED",
-      },
-    });
-  }
   const latest = await prisma.assessmentVersion.findFirst({
     where: { assessmentId: assessment.id },
     orderBy: { version: "desc" },
@@ -507,6 +544,9 @@ export async function assembleSelectedAssessments(
       briefingFile: serializeBriefingFiles(openFiles),
       hasFile: openFiles.length > 0,
       fileLink: serializeFileLinks(fileLinks),
+      templateLink: [...new Set(ordered.map((row) => row.assessment.templateLink.trim()).filter(Boolean))].join("\n"),
+      needsBlankSheet: ordered.some((row) => row.assessment.needsBlankSheet),
+      needsBlankDoc: ordered.some((row) => row.assessment.needsBlankDoc),
       status: "PUBLISHED",
     },
   });
@@ -520,10 +560,8 @@ export async function assembleSelectedAssessments(
         (ordered.length === 1
           ? first.instructions.trim()
           : ordered
-              .map((row) => {
-                const body = row.instructions.trim();
-                return body ? `${row.assessment.name}\n${body}` : row.assessment.name;
-              })
+              .map((row) => row.instructions.trim())
+              .filter(Boolean)
               .join("\n\n")) || "Answer the assessment. Save as you go. Answer keys are not shown.",
       aiPolicy: first.aiPolicy,
       criticalGates: first.criticalGates,

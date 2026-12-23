@@ -13,6 +13,11 @@ import {
 } from "@/lib/auth";
 import { assembleSelectedAssessments, parseTestMinutes, trackRoleLabel } from "@/lib/assemble";
 import { publishedPapersForInvite } from "@/lib/papers";
+import {
+  assessmentNeedsBlankFiles,
+  googleDriveConfigured,
+  prepareCandidateBlankFiles,
+} from "@/lib/google-drive";
 import { saveClaudeDraft } from "@/lib/auto-evaluate";
 import { weightedScore } from "@/lib/scoring";
 import { refreshTestScore } from "@/lib/test-score";
@@ -20,6 +25,7 @@ import { requireStaff } from "@/lib/access";
 import { homePath, STAFF_ROLES, type StaffRole } from "@/lib/permissions";
 import { appUrl } from "@/lib/env";
 import { sendMail } from "@/lib/mail";
+import { isInviteExpired, parseCompleteBy } from "@/lib/invite-expiry";
 import {
   formatCompleteBy,
   formatDuration,
@@ -81,6 +87,20 @@ export async function logoutStaff() {
   redirect("/login");
 }
 
+function stopInvite(message: string): never {
+  redirect("/console/candidates/new?error=" + encodeURIComponent(message));
+}
+
+function blankFileInviteMessage(needsSheet: boolean, needsDoc: boolean) {
+  const file =
+    needsSheet && needsDoc
+      ? "a blank Google Sheet and a blank Google Doc"
+      : needsSheet
+        ? "a blank Google Sheet"
+        : "a blank Google Doc";
+  return `The candidate was not invited. This assessment needs ${file} for each candidate, and Google Drive is not set up yet.`;
+}
+
 export async function inviteCandidate(formData: FormData) {
   const staff = await requireStaff("invite");
 
@@ -92,13 +112,13 @@ export async function inviteCandidate(formData: FormData) {
   const randomCount = Number(formData.get("randomCount") ?? "");
   const completeBy = String(formData.get("completeBy") ?? "").trim();
   if (!name || !email) {
-    throw new Error("Name and email are required.");
+    stopInvite("Name and email are required.");
   }
   if (!trackCode) {
-    throw new Error("Choose a role.");
+    stopInvite("Choose a role.");
   }
   const chosenTrack = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
-  if (!chosenTrack) throw new Error("Choose a role.");
+  if (!chosenTrack) stopInvite("Choose a role.");
   const inviteKind = String(formData.get("inviteKind") ?? "assessment");
   if (inviteKind === "rounds") {
     const candidate = await prisma.candidate.create({
@@ -114,26 +134,30 @@ export async function inviteCandidate(formData: FormData) {
     redirect(`/console/candidates/${candidate.id}`);
   }
   if (!completeBy) {
-    throw new Error("Set the date and time the candidate should complete the test by.");
+    stopInvite("Set the date and time the candidate should complete the test by.");
+  }
+  const completeByDate = parseCompleteBy(completeBy);
+  if (!completeByDate) {
+    stopInvite("Enter a valid date and time the candidate should complete the test by.");
   }
   if (!durationMin) {
-    throw new Error("Enter the test duration in minutes.");
+    stopInvite("Enter the test duration in minutes.");
   }
 
   if (assessmentIds.length === 0) {
     const track = await prisma.assessmentTrack.findUnique({ where: { code: trackCode } });
-    if (!track) throw new Error("Choose a role.");
+    if (!track) stopInvite("Choose a role.");
     const papers = (await publishedPapersForInvite(prisma)).filter(
       (paper) => paper.roleName === trackRoleLabel(track),
     );
     if (papers.length === 0) {
-      throw new Error("This role has no ready assessment yet.");
+      stopInvite("This role has no ready assessment yet.");
     }
     if (!Number.isInteger(randomCount) || randomCount < 1) {
-      throw new Error("Tick the assessments to send, or enter how many to pick at random.");
+      stopInvite("Tick the assessments to send, or enter how many to pick at random.");
     }
     if (randomCount > papers.length) {
-      throw new Error(`This role has only ${papers.length} ready assessment${papers.length === 1 ? "" : "s"}.`);
+      stopInvite(`This role has only ${papers.length} ready assessment${papers.length === 1 ? "" : "s"}.`);
     }
     const shuffled = [...papers];
     for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -142,9 +166,25 @@ export async function inviteCandidate(formData: FormData) {
     }
     assessmentIds = shuffled.slice(0, randomCount).map((paper) => paper.value);
   }
-  const assessmentVersion = await assembleSelectedAssessments(prisma, assessmentIds, durationMin);
+  const chosenPapers = await prisma.assessmentVersion.findMany({
+    where: { id: { in: assessmentIds }, status: "PUBLISHED" },
+    select: { assessment: { select: { needsBlankSheet: true, needsBlankDoc: true } } },
+  });
+  const needsBlankSheet = chosenPapers.some((paper) => paper.assessment.needsBlankSheet);
+  const needsBlankDoc = chosenPapers.some((paper) => paper.assessment.needsBlankDoc);
+  if ((needsBlankSheet || needsBlankDoc) && !googleDriveConfigured()) {
+    stopInvite(blankFileInviteMessage(needsBlankSheet, needsBlankDoc));
+  }
+  let assessmentVersion;
+  try {
+    assessmentVersion = await assembleSelectedAssessments(prisma, assessmentIds, durationMin);
+  } catch (error) {
+    stopInvite(
+      error instanceof Error ? error.message : "Choose a published assessment for this role.",
+    );
+  }
   if (!assessmentVersion || assessmentVersion.status !== "PUBLISHED") {
-    throw new Error("Choose a published assessment for this role.");
+    stopInvite("Choose a published assessment for this role.");
   }
   const tasks =
     "tasks" in assessmentVersion && Array.isArray(assessmentVersion.tasks)
@@ -153,9 +193,16 @@ export async function inviteCandidate(formData: FormData) {
           where: { assessmentVersionId: assessmentVersion.id },
           select: { sourceId: true },
         });
-  if (tasks.length === 0) { 
-    throw new Error("That paper has no questions yet.");
+  if (tasks.length === 0) {
+    stopInvite("That paper has no questions yet.");
   }
+  const assembled = await prisma.assessmentVersion.findUnique({
+    where: { id: assessmentVersion.id },
+    include: {
+      assessment: { include: { roleVersion: { include: { role: true } } } },
+    },
+  });
+  if (!assembled) stopInvite("Choose a published assessment for this role.");
   for (const task of tasks) {
     if (!("sourceId" in task) || !task.sourceId) continue;
     await prisma.questionExposure.upsert({
@@ -174,8 +221,28 @@ export async function inviteCandidate(formData: FormData) {
       candidateId: candidate.id,
       assessmentVersionId: assessmentVersion.id,
       token,
+      completeBy: completeByDate,
     },
   });
+  if (assessmentNeedsBlankFiles(assembled.assessment)) {
+    try {
+      await prepareCandidateBlankFiles({
+        candidateId: candidate.id,
+        assessmentId: assembled.assessment.id,
+        candidateName: candidate.name,
+        roleName: assembled.assessment.roleVersion.role.name,
+      });
+    } catch (error) {
+      redirect(
+        `/console/candidates/${candidate.id}?error=` +
+          encodeURIComponent(
+            error instanceof Error
+              ? error.message
+              : "The blank Google file could not be created for this candidate.",
+          ),
+      );
+    }
+  }
   const mail = await sendInviteMail({
     candidateId: candidate.id,
     completeBy,
@@ -201,12 +268,48 @@ export async function resendInviteEmail(formData: FormData) {
   if (!candidateId || !completeBy) {
     throw new Error("Set the date and time the candidate should complete the test by.");
   }
+  await storeCompleteBy(candidateId, completeBy);
   const mail = await sendInviteMail({ candidateId, completeBy });
   redirect(
     mail.status === "sent"
       ? `/console/candidates/${candidateId}?mail=sent`
       : `/console/candidates/${candidateId}`,
   );
+}
+
+async function storeCompleteBy(candidateId: string, completeBy: string) {
+  const completeByDate = parseCompleteBy(completeBy);
+  if (!completeByDate) {
+    throw new Error("Enter a valid date and time the candidate should complete the test by.");
+  }
+  const invite = await prisma.invite.findFirst({
+    where: { candidateId },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  if (!invite) throw new Error("Invite this candidate first.");
+  await prisma.invite.update({
+    where: { id: invite.id },
+    data: { completeBy: completeByDate },
+  });
+}
+
+export async function saveInviteCompleteBy(formData: FormData) {
+  const staff = await requireStaff("invite");
+  const candidateId = String(formData.get("candidateId") ?? "");
+  const completeBy = String(formData.get("completeBy") ?? "").trim();
+  if (!candidateId || !completeBy) {
+    throw new Error("Set the date and time the candidate should complete the test by.");
+  }
+  await storeCompleteBy(candidateId, completeBy);
+  await audit({
+    actorId: staff.userId,
+    action: "UPDATE_INVITE_COMPLETE_BY",
+    entity: "Candidate",
+    entityId: candidateId,
+    metadata: { completeBy },
+  });
+  redirect(`/console/candidates/${candidateId}?saved=completeBy`);
 }
 
 async function sendInviteMail({
@@ -223,7 +326,9 @@ async function sendInviteMail({
         orderBy: { createdAt: "desc" },
         take: 1,
         include: {
-          assessmentVersion: { include: { assessment: true } },
+          assessmentVersion: {
+            include: { assessment: { include: { roleVersion: { include: { role: true } } } } },
+          },
         },
       },
     },
@@ -235,7 +340,7 @@ async function sendInviteMail({
   const testLink = `${appUrl(await headers())}/a/${invite.token}`;
   const fields = {
     candidateName: candidate.name,
-    roleName: invite.assessmentVersion.assessment.name,
+    roleName: invite.assessmentVersion.assessment.roleVersion.role.name,
     testLink,
     completeBy: formatCompleteBy(completeBy),
     duration: formatDuration(invite.assessmentVersion.assessment.durationMin),
@@ -266,6 +371,9 @@ export async function startAttempt(token: string) {
   if (!invite) throw new Error("This assessment link is not valid.");
 
   const existing = invite.attempts[0];
+  if (existing?.status !== "SUBMITTED" && isInviteExpired(invite.completeBy)) {
+    redirect(`/a/${token}`);
+  }
   if (existing?.status === "SUBMITTED") {
     await setCandidateSession({
       type: "candidate",
@@ -303,6 +411,13 @@ export async function startAttempt(token: string) {
     entityId: attempt.id,
     metadata: { candidateId: invite.candidateId },
   });
+  try {
+    const { copyCandidateDriveFiles, lockExpiredCandidateFiles } = await import("@/lib/google-drive");
+    await copyCandidateDriveFiles(attempt.id);
+    await lockExpiredCandidateFiles(attempt.id);
+  } catch (error) {
+    console.error("Google Drive file could not be prepared.", error);
+  }
   redirect(`/a/${token}/paper`);
 }
 
@@ -316,12 +431,29 @@ export async function submitAttempt(token: string) {
   });
   const attempt = invite?.attempts[0];
   if (!invite || !attempt) throw new Error("Attempt not found.");
-  if (attempt.status === "SUBMITTED") redirect(`/a/${token}/done`);
+  if (attempt.status !== "SUBMITTED" && isInviteExpired(invite.completeBy)) {
+    redirect(`/a/${token}`);
+  }
+  if (attempt.status === "SUBMITTED") {
+    try {
+      const { lockCandidateDriveFiles } = await import("@/lib/google-drive");
+      await lockCandidateDriveFiles(attempt.id);
+    } catch (error) {
+      console.error("Google Drive file could not be locked.", error);
+    }
+    redirect(`/a/${token}/done`);
+  }
 
   await prisma.attempt.update({
     where: { id: attempt.id },
     data: { status: "SUBMITTED", submittedAt: new Date() },
   });
+  try {
+    const { lockCandidateDriveFiles } = await import("@/lib/google-drive");
+    await lockCandidateDriveFiles(attempt.id);
+  } catch (error) {
+    console.error("Google Drive file could not be locked.", error);
+  }
   await prisma.candidate.update({
     where: { id: invite.candidateId },
     data: { status: "COMPLETED" },
@@ -583,10 +715,15 @@ export async function recordDecision(formData: FormData) {
   const staff = await requireStaff("decide");
   const attemptId = String(formData.get("attemptId") ?? "");
   const candidateId = String(formData.get("candidateId") ?? "");
-  const outcome = String(formData.get("outcome") ?? "");
+  const submittedOutcome = String(formData.get("outcome") ?? "");
+  const strongHire = submittedOutcome === "STRONG_HIRE";
+  const outcome = strongHire ? "HIRE" : submittedOutcome;
   const rationale = String(formData.get("rationale") ?? "").trim();
   if (!outcome || !rationale) {
     throw new Error("Choose an outcome and add a short reason.");
+  }
+  if (!["HIRE", "HOLD", "NO_HIRE"].includes(outcome)) {
+    throw new Error("Choose Hire, Hold, or No Hire.");
   }
   if (!candidateId) {
     throw new Error("Choose a candidate.");
@@ -602,6 +739,7 @@ export async function recordDecision(formData: FormData) {
       candidateId,
       attemptId: attemptId || null,
       outcome,
+      legacyOutcome: strongHire ? submittedOutcome : "",
       rationale,
       decidedById: staff.userId,
     },

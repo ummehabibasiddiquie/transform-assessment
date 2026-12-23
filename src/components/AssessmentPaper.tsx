@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { parseJson } from "@/lib/json";
 import { permissionText } from "@/lib/question-shape";
 import type { PracticalTaskView } from "@/lib/practical-task";
@@ -25,6 +25,7 @@ export type PaperTask = {
   optionsJson?: string;
   module?: string;
   allowUpload?: boolean;
+  fileTaskNote?: string;
   unlockAfterMin?: number | null;
   sourcePaper?: string;
   locked?: boolean;
@@ -52,23 +53,68 @@ export function AssessmentPaper({
   paperName,
   briefing,
   files,
+  workFiles = [],
+  workFileMissing = false,
+  workFileLabel = "Google Sheet",
+  initialSequence = 1,
   tasks,
 }: {
   token: string;
   paperName: string;
   briefing: string;
   files: { href: string; label: string; external?: boolean }[];
+  workFiles?: { href: string; label: string; kind: "sheet" | "doc"; viewOnly?: boolean }[];
+  workFileMissing?: boolean;
+  workFileLabel?: string;
+  initialSequence?: number;
   tasks: PaperTask[];
 }) {
   const learnTask = tasks.find((item) => item.family === "A");
   const previousLearnJson = learnTask?.initialContent ?? null;
-  const paperNames = [...new Set(tasks.map((task) => task.sourcePaper?.trim()).filter(Boolean))];
-  const grouped = paperNames.length > 1;
+  const startIndex = Math.max(
+    0,
+    tasks.findIndex((task) => task.sequence === initialSequence),
+  );
+  const [index, setIndex] = useState(startIndex === -1 ? 0 : startIndex);
   const [answered, setAnswered] = useState(() =>
     tasks.filter((task) => answerStarted(parseJson(task.initialContent, {}))).map((task) => task.id),
   );
   const answeredCount = answered.length;
   const progress = tasks.length === 0 ? 0 : Math.round((answeredCount / tasks.length) * 100);
+  const current = tasks[index] ?? tasks[0];
+  const last = index >= tasks.length - 1;
+  const drafts = useRef<Record<string, { content: Record<string, unknown>; log: ResourceLog }>>(
+    Object.fromEntries(
+      tasks.map((task) => [
+        task.id,
+        {
+          content: parseJson(task.initialContent, {}),
+          log: parseJson(task.initialLog, { tools: "", verified: "" }),
+        },
+      ]),
+    ),
+  );
+
+  async function goTo(nextIndex: number) {
+    const next = tasks[nextIndex];
+    if (!next || !current) return;
+    const draft = drafts.current[current.id];
+    if (draft && !current.locked) {
+      await fetch("/api/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskId: current.id,
+          sequence: next.sequence,
+          content: draft.content,
+          resourceLog: draft.log,
+        }),
+      });
+    }
+    setIndex(nextIndex);
+    window.history.replaceState(null, "", `/a/${token}/paper?task=${next.sequence}`);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   return (
     <div className="mx-auto max-w-3xl px-5 py-8 lg:py-12">
@@ -85,9 +131,54 @@ export function AssessmentPaper({
       </div>
 
       {briefing.trim() ? (
-        <section className="paper-briefing mt-8">
-          <p className="text-xs uppercase tracking-[0.16em] text-ink-soft">Assessment briefing</p>
+        <details className="paper-briefing mt-8">
+          <summary className="cursor-pointer text-xs uppercase tracking-[0.16em] text-ink-soft">
+            Assessment briefing
+          </summary>
           <BriefingHtml text={briefing} className="mt-3" />
+        </details>
+      ) : null}
+
+      {workFiles.length > 0 || workFileMissing ? (
+        <section className="paper-work mt-4">
+          <p className="text-xs uppercase tracking-[0.16em] text-ink-soft">Work file for this assessment</p>
+          {workFiles.length > 0 ? (
+            <>
+              <p className="mt-3 text-sm leading-6 text-ink">
+                Work in this {workFiles.some((file) => file.kind === "doc") && workFiles.some((file) => file.kind === "sheet")
+                  ? "Google Sheet and Google Doc"
+                  : workFiles[0]?.kind === "doc"
+                    ? "Google Doc"
+                    : "Google Sheet"}{" "}
+                for this assessment. Open it, complete the work there, then return to this page.
+              </p>
+              <div className="mt-4 flex flex-wrap gap-3">
+                {workFiles.map((file) => (
+                  <a
+                    key={file.href}
+                    className="btn-accent rounded-md px-5 py-2.5 text-sm font-medium"
+                    href={file.href}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {file.kind === "doc" ? "Open the Google Doc" : "Open the Google Sheet"}
+                  </a>
+                ))}
+              </div>
+              <ul className="mt-3 space-y-1 text-sm text-ink-soft">
+                {workFiles.map((file) => (
+                  <li key={`${file.href}-name`}>
+                    {file.label}
+                    {file.viewOnly ? " · View-only" : " · Edit access"}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="mt-3 text-sm leading-6 text-ink">
+              The {workFileLabel} for this assessment is not ready yet. Ask the hiring team before you start the tasks.
+            </p>
+          )}
         </section>
       ) : null}
 
@@ -111,43 +202,63 @@ export function AssessmentPaper({
         </section>
       ) : null}
 
-      <div className="mt-8 space-y-6">
-        {tasks.map((task, index) => {
-          const previousPaper = index > 0 ? tasks[index - 1]?.sourcePaper?.trim() : "";
-          const paper = task.sourcePaper?.trim() ?? "";
-          const showPaper = grouped && paper && paper !== previousPaper;
-          return (
-            <div key={task.id}>
-              {showPaper ? (
-                <h2 className="mb-4 font-serif text-2xl tracking-tight">{paper}</h2>
-              ) : null}
-              <TaskBlock
-                task={task}
-                taskCount={tasks.length}
-                briefing={briefing}
-                previousLearnJson={task.family === "C" ? previousLearnJson : null}
-                onAnswered={(ready) => {
-                  setAnswered((current) => {
-                    const has = current.includes(task.id);
-                    if (ready && !has) return [...current, task.id];
-                    if (!ready && has) return current.filter((id) => id !== task.id);
-                    return current;
-                  });
-                }}
-              />
-            </div>
-          );
-        })}
+      <div className="mt-8">
+        {tasks.map((task) => (
+          <div key={task.id} hidden={task.id !== current?.id}>
+            <TaskBlock
+              task={task}
+              taskCount={tasks.length}
+              briefing={briefing}
+              previousLearnJson={task.family === "C" ? previousLearnJson : null}
+              onDraft={(content, log) => {
+                drafts.current[task.id] = { content, log };
+              }}
+              onAnswered={(ready) => {
+                setAnswered((currentAnswered) => {
+                  const has = currentAnswered.includes(task.id);
+                  if (ready && !has) return [...currentAnswered, task.id];
+                  if (!ready && has) return currentAnswered.filter((id) => id !== task.id);
+                  return currentAnswered;
+                });
+              }}
+            />
+          </div>
+        ))}
       </div>
 
-      <form action={submitAttempt.bind(null, token)} className="paper-submit mt-8">
-        <p className="text-sm leading-6 text-ink-soft">
-          Check your answers above. After you submit, you cannot change them.
+      <div className="paper-nav mt-6">
+        {index > 0 ? (
+          <button
+            type="button"
+            className="rounded-md border border-line px-4 py-2.5 text-sm"
+            onClick={() => goTo(index - 1)}
+          >
+            Back to task {tasks[index - 1]?.sequence}
+          </button>
+        ) : (
+          <span />
+        )}
+        {last ? (
+          <form action={submitAttempt.bind(null, token)}>
+            <button className="btn-accent rounded-md px-5 py-2.5 text-sm font-medium">
+              Submit assessment
+            </button>
+          </form>
+        ) : (
+          <button
+            type="button"
+            className="btn-primary rounded-md px-5 py-2.5 text-sm font-medium"
+            onClick={() => goTo(index + 1)}
+          >
+            Next: task {tasks[index + 1]?.sequence}
+          </button>
+        )}
+      </div>
+      {last ? (
+        <p className="mt-3 text-sm leading-6 text-ink-soft">
+          After you submit, you cannot change your answers.
         </p>
-        <button className="btn-accent mt-4 rounded-md px-5 py-2.5 text-sm font-medium">
-          Submit assessment
-        </button>
-      </form>
+      ) : null}
     </div>
   );
 }
@@ -158,12 +269,14 @@ function TaskBlock({
   briefing,
   previousLearnJson,
   onAnswered,
+  onDraft,
 }: {
   task: PaperTask;
   taskCount: number;
   briefing: string;
   previousLearnJson?: string | null;
   onAnswered: (ready: boolean) => void;
+  onDraft: (content: Record<string, unknown>, log: ResourceLog) => void;
 }) {
   const [content, setContent] = useState<Record<string, unknown>>(
     parseJson(task.initialContent, {}),
@@ -188,6 +301,10 @@ function TaskBlock({
     setDirty(true);
     setLog(value);
   };
+
+  useEffect(() => {
+    onDraft(content, log);
+  }, [content, log, onDraft]);
 
   useEffect(() => {
     onAnswered(started);
@@ -248,6 +365,9 @@ function TaskBlock({
           {task.practical ? null : (
             <p className="whitespace-pre-wrap text-base leading-7">{task.instructions}</p>
           )}
+          {task.fileTaskNote ? (
+            <p className="mt-4 text-sm leading-6 text-ink">{task.fileTaskNote}</p>
+          ) : null}
           <div className="paper-answer mt-5">
             <TaskForm
               task={task}
