@@ -149,7 +149,7 @@ export function CandidateRoundPipeline({
                 </p>
                 {files.length === 0 ? (
                   <p className="text-sm text-staff-muted">
-                    No Google Sheet or Doc was created for this candidate.
+                    No Excel or Word file was created for this candidate.
                   </p>
                 ) : (
                   files.map((file) => (

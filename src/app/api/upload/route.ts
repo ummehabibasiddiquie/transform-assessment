@@ -6,8 +6,7 @@ import { getCandidateSession } from "@/lib/auth";
 import { isTaskLocked } from "@/lib/task-unlock";
 import { inviteExpiredForAttempt } from "@/lib/invite-expiry";
 import { candidateUploadFileName } from "@/lib/candidate-file-name";
-// OneDrive upload is parked until the Microsoft app secret is available.
-// import { storeCandidateUpload } from "@/lib/onedrive";
+import { storeCandidateUpload } from "@/lib/onedrive";
 
 const MAX_BYTES = 15 * 1024 * 1024;
 const ALLOWED = new Set(["zip", "xlsx", "xls", "docx", "doc", "pdf", "csv"]);
@@ -54,10 +53,10 @@ export async function POST(request: Request) {
   if (assessment.needsBlankSheet || assessment.needsBlankDoc) {
     const givenFile =
       assessment.needsBlankSheet && assessment.needsBlankDoc
-        ? "Google Sheet and Google Doc"
+        ? "Excel file and Word file"
         : assessment.needsBlankDoc
-          ? "Google Doc"
-          : "Google Sheet";
+          ? "Word file"
+          : "Excel file";
     return NextResponse.json(
       { error: `Do it in the given ${givenFile}. File upload is not used for this assessment.` },
       { status: 403 },
@@ -85,11 +84,11 @@ export async function POST(request: Request) {
   const folder = path.join(process.cwd(), "uploads", "candidate", attempt.id, task.id);
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, safeName), bytes);
-  // try {
-  //   await storeCandidateUpload(displayName, bytes);
-  // } catch (error) {
-  //   console.error("OneDrive could not store the candidate upload.", error);
-  // }
+  try {
+    await storeCandidateUpload(displayName, bytes);
+  } catch (error) {
+    console.error("OneDrive could not store the candidate upload.", error);
+  }
 
   return NextResponse.json({
     file: { name: displayName, size: file.size, stored: relative },

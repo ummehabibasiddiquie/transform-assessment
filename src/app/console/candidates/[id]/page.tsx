@@ -44,7 +44,7 @@ import { roundsForCandidate, trackForCandidate } from "@/lib/round-pipeline";
 import { formatIndiaDateTime } from "@/lib/dates";
 import { suggestedQuestionsForCandidate } from "@/lib/suggested-questions";
 import { CandidateFiles } from "@/components/CandidateFiles";
-import { lockExpiredCandidateFiles } from "@/lib/google-drive";
+import { lockExpiredCandidateFiles } from "@/lib/onedrive";
 
 export const maxDuration = 60;
 
@@ -224,7 +224,7 @@ export default async function CandidateDetailPage({
     try {
       await lockExpiredCandidateFiles(candidate.attempts[0].id);
     } catch (error) {
-      console.error("Google Drive file could not be locked.", error);
+      console.error("OneDrive file could not be locked.", error);
     }
   }
 

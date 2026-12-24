@@ -107,7 +107,7 @@ export default async function RoleQuestionsPage({
             <input type="hidden" name="assessmentId" value={selected.id} />
             <input type="hidden" name="trackCode" value={code} />
             <p className="text-xs uppercase tracking-[0.16em] text-staff-muted">
-              Blank Google Sheet or Doc for each candidate
+              Blank Excel or Word file for each candidate
             </p>
             <label className="flex items-start gap-2 text-sm text-staff-body">
               <input
@@ -116,7 +116,7 @@ export default async function RoleQuestionsPage({
                 defaultChecked={selected.needsBlankSheet}
                 className="mt-1"
               />
-              <span>This assessment needs a blank Google Sheet</span>
+              <span>This assessment needs a blank Excel file</span>
             </label>
             <label className="flex items-start gap-2 text-sm text-staff-body">
               <input
@@ -125,12 +125,12 @@ export default async function RoleQuestionsPage({
                 defaultChecked={selected.needsBlankDoc}
                 className="mt-1"
               />
-              <span>This assessment needs a blank Google Doc</span>
+              <span>This assessment needs a blank Word file</span>
             </label>
             <p className="text-sm text-staff-muted">
               When this assessment is selected for a candidate, a new blank file is created for that
               candidate and the link is added to their assessment. The next candidate gets a new blank
-              file. Tasks that need a working file are done in that given Sheet or Doc. File upload is
+              file. Tasks that need a working file are done in that given Excel or Word file. File upload is
               not used.
             </p>
             <SubmitButton
@@ -194,8 +194,8 @@ export default async function RoleQuestionsPage({
                         {paper.hasFile || parseFileLinks(paper.fileLink).length > 0
                           ? " · Files to open"
                           : " · No files"}
-                        {paper.needsBlankSheet ? " · Blank Sheet" : ""}
-                        {paper.needsBlankDoc ? " · Blank Doc" : ""}
+                        {paper.needsBlankSheet ? " · Blank Excel" : ""}
+                        {paper.needsBlankDoc ? " · Blank Word" : ""}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
@@ -228,7 +228,7 @@ export default async function RoleQuestionsPage({
           Name it, then upload its Excel. Put File_Link on the Roles sheet only when the online
           test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in
           the zip. Set Allow_Upload to Yes only on a task that should receive a file back. If this
-          assessment needs a blank Google Sheet or Doc, those tasks are done in the given file and
+          assessment needs a blank Excel or Word file, those tasks are done in the given file and
           upload is not used. If none of those are set, the candidate sees no file option. Each
           assessment on this role needs its own name. A name already used on this role cannot be
           added again.
@@ -250,18 +250,18 @@ export default async function RoleQuestionsPage({
         </label>
         <fieldset className="space-y-2">
           <legend className="text-xs uppercase tracking-[0.16em] text-staff-muted">
-            Blank Google Sheet or Doc for each candidate
+            Blank Excel or Word file for each candidate
           </legend>
           <label className="flex items-start gap-2 text-sm text-staff-body">
             <input type="checkbox" name="needsBlankSheet" className="mt-1" />
-            <span>This assessment needs a blank Google Sheet</span>
+            <span>This assessment needs a blank Excel file</span>
           </label>
           <label className="flex items-start gap-2 text-sm text-staff-body">
             <input type="checkbox" name="needsBlankDoc" className="mt-1" />
-            <span>This assessment needs a blank Google Doc</span>
+            <span>This assessment needs a blank Word file</span>
           </label>
           <p className="text-sm text-staff-muted">
-            Tick these only when the candidate must work in a Google Sheet or Google Doc. Each candidate
+            Tick these only when the candidate must work in an Excel or Word file. Each candidate
             receives a new blank file. The file from an earlier candidate is not reused. Tasks that need
             a working file are done in that given file. File upload is not used.
           </p>

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { COMPANY_NAME } from "@/lib/invite-email";
-import { lockCandidateDriveFiles } from "@/lib/google-drive";
+import { lockCandidateDriveFiles } from "@/lib/onedrive";
 
 export default async function DonePage({
   params,
@@ -17,7 +17,7 @@ export default async function DonePage({
     try {
       await lockCandidateDriveFiles(attempt.id);
     } catch (error) {
-      console.error("Google Drive file could not be locked.", error);
+      console.error("OneDrive file could not be locked.", error);
     }
   }
 

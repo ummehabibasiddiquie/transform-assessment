@@ -463,7 +463,7 @@ export function assessmentTemplateBuffer() {
         {
           Rule: "What this type of assessment document must contain",
           In_CAT: "Required",
-          How: "Do not paste the whole Word file into one cell. 1) Roles row: role, time, Paper_Type ASSESSMENT, Has_File Yes or No. 2) Briefing sheet: one row per section. 3) If the online test needs a Word, Excel, or PDF, put its link in File_Link. If Has_File is Yes, zip the Excel with every file the candidate should open. If neither is set, the candidate sees no file link. 4) Tasks sheet: each ask. Set Allow_Upload Yes only on a task that should receive a file back. Leave it No otherwise. If the assessment gives a blank Google Sheet or Doc, those tasks are done in that given file and upload is not used. 5) Keys only in Answer_Key / Rubric / Evidence.",
+          How: "Do not paste the whole Word file into one cell. 1) Roles row: role, time, Paper_Type ASSESSMENT, Has_File Yes or No. 2) Briefing sheet: one row per section. 3) If the online test needs a Word, Excel, or PDF, put its link in File_Link. If Has_File is Yes, zip the Excel with every file the candidate should open. If neither is set, the candidate sees no file link. 4) Tasks sheet: each ask. Set Allow_Upload Yes only on a task that should receive a file back. Leave it No otherwise. If the assessment gives a blank Excel or Word file, those tasks are done in that given file and upload is not used. 5) Keys only in Answer_Key / Rubric / Evidence.",
         },
         {
           Rule: "What may change from pack to pack",
@@ -503,7 +503,7 @@ export function assessmentTemplateBuffer() {
         {
           Rule: "Working document or zip",
           In_CAT: "Yes",
-          How: "Put File_Link on the Roles sheet only when the online test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in the zip. The candidate sees a file link only then. Set Allow_Upload to Yes only on a task that should receive a file back. If the assessment gives a blank Google Sheet or Doc, those tasks say to do the work in that given file, and upload is not used. Other assessments show no file option.",
+          How: "Put File_Link on the Roles sheet only when the online test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in the zip. The candidate sees a file link only then. Set Allow_Upload to Yes only on a task that should receive a file back. If the assessment gives a blank Excel or Word file, those tasks say to do the work in that given file, and upload is not used. Other assessments show no file option.",
         },
         {
           Rule: "Timed unlock",

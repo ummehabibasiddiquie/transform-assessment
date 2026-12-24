@@ -1,5 +1,8 @@
-// Parked until the Microsoft client secret and admin consent are available.
-// The live pilot uses src/lib/google-drive.ts. Keep this file unchanged for the later switch.
+// Live path: blank Excel and Word files in the tfshr OneDrive.
+// Google Drive is parked in src/lib/google-drive.ts.
+import { createSign, randomUUID, X509Certificate } from "crypto";
+import { readFileSync } from "fs";
+import path from "path";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
 import { prisma } from "@/lib/db";
@@ -23,7 +26,7 @@ type GraphLink = {
 function driveUser() {
   return (
     process.env.MICROSOFT_DRIVE_USER?.trim() ||
-    "ummehabiba.siddiquie@transformsolution.net"
+    "tfshr@transformsolution.net"
   );
 }
 
@@ -40,13 +43,57 @@ function encodedFolderPath() {
     .join("/");
 }
 
+function certFile(envName: string, fallback: string) {
+  const configured = process.env[envName]?.trim();
+  return configured ? path.resolve(configured) : path.join(process.cwd(), fallback);
+}
+
+function certificateCredential() {
+  try {
+    const certPem = readFileSync(certFile("MICROSOFT_CERT_PATH", "certs/cat-onedrive.cer"));
+    const privateKey = readFileSync(certFile("MICROSOFT_CERT_KEY_PATH", "certs/cat-onedrive-key.pem"));
+    const certificate = new X509Certificate(certPem);
+    const expected = process.env.MICROSOFT_CERT_THUMBPRINT?.replace(/[^a-fA-F0-9]/g, "").toUpperCase();
+    const actual = certificate.fingerprint.replace(/:/g, "").toUpperCase();
+    if (expected && expected !== actual) return null;
+    return {
+      privateKey,
+      x5t: Buffer.from(actual, "hex").toString("base64url"),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function credentials() {
   const tenant = process.env.MICROSOFT_TENANT_ID?.trim() || "transformsolution.net";
   const clientId = process.env.MICROSOFT_CLIENT_ID?.trim() || "";
   const clientSecret = process.env.MICROSOFT_CLIENT_SECRET?.trim() || "";
+  const certificate = certificateCredential();
   const user = driveUser();
-  if (!clientId || !clientSecret || !user) return null;
-  return { tenant, clientId, clientSecret, user };
+  if (!clientId || !user || (!clientSecret && !certificate)) return null;
+  return { tenant, clientId, clientSecret, certificate, user };
+}
+
+function clientAssertion(config: {
+  tenant: string;
+  clientId: string;
+  certificate: { privateKey: Buffer; x5t: string };
+}) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned = `${encode({ alg: "RS256", typ: "JWT", x5t: config.certificate.x5t })}.${encode({
+    aud: `https://login.microsoftonline.com/${config.tenant}/oauth2/v2.0/token`,
+    iss: config.clientId,
+    sub: config.clientId,
+    jti: randomUUID(),
+    nbf: now,
+    exp: now + 600,
+  })}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(unsigned);
+  signer.end();
+  return `${unsigned}.${signer.sign(config.certificate.privateKey).toString("base64url")}`;
 }
 
 export function oneDriveConfigured() {
@@ -67,27 +114,37 @@ async function accessToken() {
   const config = credentials();
   if (!config) return null;
   if (cachedToken && Date.now() < cachedTokenUntil) return cachedToken;
+  const body = new URLSearchParams({
+    client_id: config.clientId,
+    scope: "https://graph.microsoft.com/.default",
+    grant_type: "client_credentials",
+  });
+  if (config.certificate) {
+    body.set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer");
+    body.set("client_assertion", clientAssertion({
+      tenant: config.tenant,
+      clientId: config.clientId,
+      certificate: config.certificate,
+    }));
+  } else {
+    body.set("client_secret", config.clientSecret);
+  }
   const response = await fetch(
     `https://login.microsoftonline.com/${encodeURIComponent(config.tenant)}/oauth2/v2.0/token`,
     {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: config.clientId,
-        client_secret: config.clientSecret,
-        scope: "https://graph.microsoft.com/.default",
-        grant_type: "client_credentials",
-      }),
+      body,
     },
   );
   if (!response.ok) {
     console.error("OneDrive sign-in failed.", await response.text());
     return null;
   }
-  const body = (await response.json()) as { access_token?: string; expires_in?: number };
-  if (!body.access_token) return null;
-  cachedToken = body.access_token;
-  cachedTokenUntil = Date.now() + Math.max(60, (body.expires_in ?? 3600) - 120) * 1000;
+  const tokenBody = (await response.json()) as { access_token?: string; expires_in?: number };
+  if (!tokenBody.access_token) return null;
+  cachedToken = tokenBody.access_token;
+  cachedTokenUntil = Date.now() + Math.max(60, (tokenBody.expires_in ?? 3600) - 120) * 1000;
   return cachedToken;
 }
 

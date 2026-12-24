@@ -23,6 +23,11 @@
 # misc
 .DS_Store
 *.pem
+*.cer
+*.crt
+*.pfx
+*.key
+/certs
 
 # debug
 npm-debug.log*

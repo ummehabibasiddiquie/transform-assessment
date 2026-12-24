@@ -15,9 +15,9 @@ import { assembleSelectedAssessments, parseTestMinutes, trackRoleLabel } from "@
 import { publishedPapersForInvite } from "@/lib/papers";
 import {
   assessmentNeedsBlankFiles,
-  googleDriveConfigured,
+  oneDriveConfigured,
   prepareCandidateBlankFiles,
-} from "@/lib/google-drive";
+} from "@/lib/onedrive";
 import { saveClaudeDraft } from "@/lib/auto-evaluate";
 import { weightedScore } from "@/lib/scoring";
 import { refreshTestScore } from "@/lib/test-score";
@@ -94,11 +94,11 @@ function stopInvite(message: string): never {
 function blankFileInviteMessage(needsSheet: boolean, needsDoc: boolean) {
   const file =
     needsSheet && needsDoc
-      ? "a blank Google Sheet and a blank Google Doc"
+      ? "a blank Excel file and a blank Word file"
       : needsSheet
-        ? "a blank Google Sheet"
-        : "a blank Google Doc";
-  return `The candidate was not invited. This assessment needs ${file} for each candidate, and Google Drive is not set up yet.`;
+        ? "a blank Excel file"
+        : "a blank Word file";
+  return `The candidate was not invited. This assessment needs ${file} for each candidate, and OneDrive is not set up yet.`;
 }
 
 export async function inviteCandidate(formData: FormData) {
@@ -172,7 +172,7 @@ export async function inviteCandidate(formData: FormData) {
   });
   const needsBlankSheet = chosenPapers.some((paper) => paper.assessment.needsBlankSheet);
   const needsBlankDoc = chosenPapers.some((paper) => paper.assessment.needsBlankDoc);
-  if ((needsBlankSheet || needsBlankDoc) && !googleDriveConfigured()) {
+  if ((needsBlankSheet || needsBlankDoc) && !oneDriveConfigured()) {
     stopInvite(blankFileInviteMessage(needsBlankSheet, needsBlankDoc));
   }
   let assessmentVersion;
@@ -238,7 +238,7 @@ export async function inviteCandidate(formData: FormData) {
           encodeURIComponent(
             error instanceof Error
               ? error.message
-              : "The blank Google file could not be created for this candidate.",
+              : "The blank Excel or Word file could not be created for this candidate.",
           ),
       );
     }
@@ -412,11 +412,11 @@ export async function startAttempt(token: string) {
     metadata: { candidateId: invite.candidateId },
   });
   try {
-    const { copyCandidateDriveFiles, lockExpiredCandidateFiles } = await import("@/lib/google-drive");
+    const { copyCandidateDriveFiles, lockExpiredCandidateFiles } = await import("@/lib/onedrive");
     await copyCandidateDriveFiles(attempt.id);
     await lockExpiredCandidateFiles(attempt.id);
   } catch (error) {
-    console.error("Google Drive file could not be prepared.", error);
+    console.error("OneDrive file could not be prepared.", error);
   }
   redirect(`/a/${token}/paper`);
 }
@@ -436,10 +436,10 @@ export async function submitAttempt(token: string) {
   }
   if (attempt.status === "SUBMITTED") {
     try {
-      const { lockCandidateDriveFiles } = await import("@/lib/google-drive");
+      const { lockCandidateDriveFiles } = await import("@/lib/onedrive");
       await lockCandidateDriveFiles(attempt.id);
     } catch (error) {
-      console.error("Google Drive file could not be locked.", error);
+      console.error("OneDrive file could not be locked.", error);
     }
     redirect(`/a/${token}/done`);
   }
@@ -449,10 +449,10 @@ export async function submitAttempt(token: string) {
     data: { status: "SUBMITTED", submittedAt: new Date() },
   });
   try {
-    const { lockCandidateDriveFiles } = await import("@/lib/google-drive");
+    const { lockCandidateDriveFiles } = await import("@/lib/onedrive");
     await lockCandidateDriveFiles(attempt.id);
   } catch (error) {
-    console.error("Google Drive file could not be locked.", error);
+    console.error("OneDrive file could not be locked.", error);
   }
   await prisma.candidate.update({
     where: { id: invite.candidateId },

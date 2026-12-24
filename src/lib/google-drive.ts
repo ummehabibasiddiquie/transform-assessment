@@ -1,3 +1,4 @@
+// Parked. The live path is Microsoft Excel and Word in src/lib/onedrive.ts.
 import { createSign } from "crypto";
 import { prisma } from "@/lib/db";
 import { candidateDriveFileName } from "@/lib/candidate-file-name";

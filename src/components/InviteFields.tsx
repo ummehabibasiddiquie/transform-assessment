@@ -114,7 +114,7 @@ export function InviteFields({
                   <span>
                     {paper.label}
                     {paper.needsBlankSheet || paper.needsBlankDoc
-                      ? ` · Blank ${[paper.needsBlankSheet ? "Sheet" : "", paper.needsBlankDoc ? "Doc" : ""].filter(Boolean).join(" and ")} for this candidate`
+                      ? ` · Blank ${[paper.needsBlankSheet ? "Excel" : "", paper.needsBlankDoc ? "Word" : ""].filter(Boolean).join(" and ")} for this candidate`
                       : ""}
                   </span>
                 </label>

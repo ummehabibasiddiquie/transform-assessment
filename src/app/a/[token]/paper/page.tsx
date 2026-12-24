@@ -11,7 +11,7 @@ import {
   parseFileLinks,
 } from "@/lib/briefing-files";
 import { AssessmentPaper } from "@/components/AssessmentPaper";
-import { copyCandidateDriveFiles, lockExpiredCandidateFiles } from "@/lib/google-drive";
+import { copyCandidateDriveFiles, lockExpiredCandidateFiles } from "@/lib/onedrive";
 import { ExpiredInvite } from "@/components/ExpiredInvite";
 import { inviteExpiredForToken } from "@/lib/invite-expiry";
 
@@ -69,7 +69,7 @@ export default async function CandidatePaperPage({
     await copyCandidateDriveFiles(attempt.id);
     await lockExpiredCandidateFiles(attempt.id);
   } catch (error) {
-    console.error("Google Drive file could not be prepared.", error);
+    console.error("OneDrive file could not be prepared.", error);
   }
   const driveFiles = await prisma.candidateFile.findMany({
     where: { candidateId: attempt.candidateId, fileUrl: { not: "" } },
@@ -88,7 +88,7 @@ export default async function CandidatePaperPage({
   ];
   const workFiles = driveFiles.map((file) => ({
     href: file.fileUrl,
-    label: file.fileName || (file.templateUrl === "blank-doc" ? "Google Doc" : "Google Sheet"),
+    label: file.fileName || (file.templateUrl === "blank-doc" ? "Word file" : "Excel file"),
     kind: file.templateUrl === "blank-doc" ? ("doc" as const) : ("sheet" as const),
     viewOnly: file.access === "VIEW",
   }));
@@ -96,10 +96,10 @@ export default async function CandidatePaperPage({
     Boolean(assessment.needsBlankSheet || assessment.needsBlankDoc) && workFiles.length === 0;
   const workFileLabel =
     assessment.needsBlankSheet && assessment.needsBlankDoc
-      ? "Google Sheet and Google Doc"
+      ? "Excel file and Word file"
       : assessment.needsBlankDoc
-        ? "Google Doc"
-        : "Google Sheet";
+        ? "Word file"
+        : "Excel file";
   const workInGivenFile = Boolean(assessment.needsBlankSheet || assessment.needsBlankDoc);
 
   return (

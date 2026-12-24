@@ -158,8 +158,8 @@ export default async function LibraryPage({
                                 {paper.hasFile || parseFileLinks(paper.fileLink).length > 0
                                   ? " · Files to open"
                                   : " · No files"}
-                                {paper.needsBlankSheet ? " · Blank Sheet" : ""}
-                                {paper.needsBlankDoc ? " · Blank Doc" : ""}
+                                {paper.needsBlankSheet ? " · Blank Excel" : ""}
+                                {paper.needsBlankDoc ? " · Blank Word" : ""}
                               </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-3">

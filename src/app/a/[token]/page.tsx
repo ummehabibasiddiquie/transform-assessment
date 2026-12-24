@@ -46,11 +46,11 @@ export default async function CandidateIntroPage({
     candidateOpenFiles(assessment).length > 0 || parseFileLinks(assessment.fileLink).length > 0;
   const workFileLabel =
     assessment.needsBlankSheet && assessment.needsBlankDoc
-      ? "Google Sheet and Google Doc"
+      ? "Excel file and Word file"
       : assessment.needsBlankDoc
-        ? "Google Doc"
+        ? "Word file"
         : assessment.needsBlankSheet
-          ? "Google Sheet"
+          ? "Excel file"
           : "";
 
   return (

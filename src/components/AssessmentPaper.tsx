@@ -55,7 +55,7 @@ export function AssessmentPaper({
   files,
   workFiles = [],
   workFileMissing = false,
-  workFileLabel = "Google Sheet",
+  workFileLabel = "Excel file",
   initialSequence = 1,
   tasks,
 }: {
@@ -146,10 +146,10 @@ export function AssessmentPaper({
             <>
               <p className="mt-3 text-sm leading-6 text-ink">
                 Work in this {workFiles.some((file) => file.kind === "doc") && workFiles.some((file) => file.kind === "sheet")
-                  ? "Google Sheet and Google Doc"
+                  ? "Excel file and Word file"
                   : workFiles[0]?.kind === "doc"
-                    ? "Google Doc"
-                    : "Google Sheet"}{" "}
+                    ? "Word file"
+                    : "Excel file"}{" "}
                 for this assessment. Open it, complete the work there, then return to this page.
               </p>
               <div className="mt-4 flex flex-wrap gap-3">
@@ -161,18 +161,10 @@ export function AssessmentPaper({
                     target="_blank"
                     rel="noreferrer"
                   >
-                    {file.kind === "doc" ? "Open the Google Doc" : "Open the Google Sheet"}
+                    {file.kind === "doc" ? "Open the Word file" : "Open the Excel file"}
                   </a>
                 ))}
               </div>
-              <ul className="mt-3 space-y-1 text-sm text-ink-soft">
-                {workFiles.map((file) => (
-                  <li key={`${file.href}-name`}>
-                    {file.label}
-                    {file.viewOnly ? " · View-only" : " · Edit access"}
-                  </li>
-                ))}
-              </ul>
             </>
           ) : (
             <p className="mt-3 text-sm leading-6 text-ink">
