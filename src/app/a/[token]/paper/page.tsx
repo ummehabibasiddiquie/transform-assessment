@@ -135,7 +135,9 @@ export default async function CandidatePaperPage({
             initialLog: response?.resourceLogJson ?? "{}",
             allowUpload: workInGivenFile ? false : task.allowUpload,
             fileTaskNote:
-              workInGivenFile && task.allowUpload ? `Do it in the given ${workFileLabel}.` : "",
+              workInGivenFile && task.allowUpload
+                ? `Do it in the given ${workFileLabel}. This task is scored from that file.`
+                : "",
             practical:
               task.responseType === "PRACTICAL" ? parsePracticalPrompt(task.instructions) : null,
           };

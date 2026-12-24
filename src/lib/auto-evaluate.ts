@@ -4,6 +4,15 @@ import { parseJson } from "./json";
 import { isAutoMarked } from "./module-score";
 import { refreshTestScore } from "./test-score";
 import { isInviteExpired } from "./invite-expiry";
+import {
+  EXCEL_UNREACHABLE,
+  isExcelScoredTask,
+  readWorkbookEvidence,
+  scoreExcelTask,
+  workbookAnswer,
+  type WorkbookEvidence,
+} from "./excel-score";
+import { downloadCandidateWorkbook } from "./onedrive";
 
 const MODEL = "claude-sonnet-5-5";
 
@@ -69,6 +78,15 @@ export async function saveClaudeDraft(attemptId: string, evaluatorId: string) {
   if (!attempt) throw new Error("Attempt not found.");
   void evaluatorId;
   const competencies = attempt.assessmentVersion.assessment.roleVersion.competencies;
+  const excelUnreachable = marks.some((mark) => mark.reason === EXCEL_UNREACHABLE);
+  if (competencies.length > 0 && drafts.length === 0) {
+    await refreshTestScore(prisma, attemptId);
+    throw new Error(
+      excelUnreachable
+        ? "The system could not reach the candidate Excel file. Excel tasks were marked Wrong."
+        : "The Excel file was checked. Claude could not score the written answers.",
+    );
+  }
   const names = new Map(competencies.map((item) => [item.id, item.name]));
   for (const draft of drafts) {
     await prisma.aiSuggestion.upsert({
@@ -86,6 +104,11 @@ export async function saveClaudeDraft(attemptId: string, evaluatorId: string) {
     });
   }
   await refreshTestScore(prisma, attemptId);
+  if (excelUnreachable) {
+    throw new Error(
+      "The system could not reach the candidate Excel file. Excel tasks were marked Wrong.",
+    );
+  }
   return {
     overall: null,
     recommendation: null,
@@ -107,6 +130,7 @@ export async function scoreAttemptWithClaude(
       invite: { select: { completeBy: true } },
       candidate: {
         select: {
+          id: true,
           invites: {
             orderBy: { createdAt: "desc" },
             take: 1,
@@ -133,29 +157,78 @@ export async function scoreAttemptWithClaude(
   }
 
   const competencies = attempt.assessmentVersion.assessment.roleVersion.competencies;
+  const assessment = attempt.assessmentVersion.assessment;
+  const workbook = assessment.needsBlankSheet ? await loadAttemptWorkbook(attempt.id, attempt.candidate.id) : null;
+  const excelMarks = new Map<string, { mark: number; reason: string }>();
   const answers: AnswerRow[] = attempt.assessmentVersion.tasks.map((task) => {
     const response = attempt.responses.find((item) => item.taskId === task.id);
+    const written = flattenAnswer(response?.contentJson, response?.resourceLogJson);
+    const excelTask = isExcelScoredTask(task, assessment);
     const key = [task.key?.answerKey, task.key?.rubric].filter(Boolean).join("\n");
+    if (excelTask) {
+      const checked = scoreExcelTask({
+        answerKey: task.key?.answerKey ?? "",
+        workbook,
+        writtenAnswer: written,
+      });
+      if (checked) excelMarks.set(task.id, checked);
+    }
     return {
       sequence: task.sequence,
       title: task.title,
       instructions: clip(task.instructions, 4000),
       evidenceNotes: clip(task.evidenceNotes, 2000),
-      answerKey: clip(key, 2000),
+      answerKey: clip(key, 6000),
       needsMark: !isAutoMarked(task),
-      answer: clip(flattenAnswer(response?.contentJson, response?.resourceLogJson), 6000),
+      answer: clip(excelTask ? workbookAnswer(workbook, written) : written, 8000),
     };
   });
-  if (answers.every((item) => !item.answer.trim())) {
+  if (answers.every((item) => !item.answer.trim()) && !workbook?.text.trim()) {
     throw new Error("This candidate has no saved answers to score.");
   }
 
-  const text = await callClaude(buildPrompt(competencies, answers));
   const bySequence = new Map(attempt.assessmentVersion.tasks.map((task) => [task.sequence, task.id]));
+  let scores: DraftScore[] = [];
+  let marks: DraftMark[] = [];
+  try {
+    const text = await callClaude(buildPrompt(competencies, answers));
+    scores = parseScores(text, competencies);
+    marks = parseMarks(text, answers, bySequence);
+  } catch (error) {
+    if (excelMarks.size === 0) throw error;
+    console.error(error instanceof Error ? error.message : "Claude could not score this test.");
+  }
+  const excelDrafts: DraftMark[] = [...excelMarks.entries()].map(([taskId, checked]) => ({
+    taskId,
+    mark: checked.mark,
+    reason: checked.reason,
+  }));
+  const excelTaskIds = new Set(excelDrafts.map((item) => item.taskId));
   return {
-    scores: parseScores(text, competencies),
-    marks: parseMarks(text, answers, bySequence),
+    scores,
+    marks: [...marks.filter((item) => !excelTaskIds.has(item.taskId)), ...excelDrafts],
   };
+}
+
+async function loadAttemptWorkbook(attemptId: string, candidateId: string): Promise<WorkbookEvidence | null> {
+  const file =
+    (await prisma.candidateFile.findFirst({
+      where: { attemptId, driveFileId: { not: "" }, templateUrl: "blank-sheet" },
+      orderBy: { createdAt: "desc" },
+    })) ??
+    (await prisma.candidateFile.findFirst({
+      where: { candidateId, driveFileId: { not: "" }, templateUrl: "blank-sheet" },
+      orderBy: { createdAt: "desc" },
+    }));
+  if (!file?.driveFileId) return null;
+  try {
+    const bytes = await downloadCandidateWorkbook(file.driveFileId);
+    if (!bytes) return null;
+    return readWorkbookEvidence(bytes);
+  } catch (error) {
+    console.error("The candidate Excel file could not be read.", error);
+    return null;
+  }
 }
 
 function buildPrompt(competencies: CompetencyRow[], answers: AnswerRow[]) {
@@ -180,7 +253,7 @@ function buildPrompt(competencies: CompetencyRow[], answers: AnswerRow[]) {
     .join("\n\n---\n\n");
   const toMark = answers.filter((item) => item.needsMark).map((item) => item.sequence);
 
-  return `Score this assessment. Use only the candidate's answers, the answer keys, and the rubric. Do not decide hire or no hire.
+  return `Score this assessment. Use the candidate's written answers, the Excel workbook text when it is included, the answer keys, and the rubric. For a task done in the given Excel file, score the workbook. An empty text box is not a wrong answer when the workbook contains that task's work. Do not decide hire or no hire.
 
 1. Competencies: 5 is exceptional, 3 is acceptable, 1 is poor. Use 2 and 4 when the answer sits between those descriptions. A missing or empty answer is 1.
 2. Marks: for every task labelled [MARK] (tasks ${toMark.join(", ") || "none"}), compare the answer with its answer key and give CORRECT, PARTLY, or WRONG. CORRECT means it covers the key points of the answer key. PARTLY means some key points are right but important ones are missing or wrong. WRONG means it misses the key points, contradicts the key, or is empty.

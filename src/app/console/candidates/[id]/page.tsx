@@ -653,7 +653,7 @@ export default async function CandidateDetailPage({
         <section className="rounded-lg border border-staff-line p-5">
           <h2 className="font-serif text-2xl text-staff-strong">Claude draft</h2>
           <p className="mt-2 text-sm text-staff-muted">
-            Claude suggests a mark for each written answer.
+            Claude suggests a mark for each written answer. Excel tasks are checked from the candidate’s Excel file.
             Nothing counts until you check the suggestions and save them below.
           </p>
           <form action={runAutoEvaluation} className="mt-4">
@@ -666,6 +666,11 @@ export default async function CandidateDetailPage({
               Score with Claude
             </SubmitButton>
           </form>
+          {attempt.taskMarks.some((item) => item.aiReason.includes("could not reach the candidate Excel file")) ? (
+            <p className="mt-3 text-sm text-staff-accent">
+              The system could not reach the candidate Excel file. Excel tasks were marked Wrong.
+            </p>
+          ) : null}
           {auto === "ok" ? (
             <p className="mt-3 text-sm text-staff-body">
               Claude filled the marks below. Change anything that looks
@@ -725,13 +730,15 @@ export default async function CandidateDetailPage({
                     )}
                   </div>
                   {automatic ? null : (
-                  <p className="mt-1 text-xs text-staff-muted">
+                  <p className={`mt-1 text-xs ${saved?.aiReason.includes("could not reach the candidate Excel file") ? "text-staff-accent" : "text-staff-muted"}`}>
                     {saved?.mark != null
                       ? "Marked"
                       : fromClaude
                         ? "Claude suggestion — not saved yet"
                         : "Not marked yet"}
-                    {saved?.aiReason ? ` · Claude: ${saved.aiReason}` : ""}
+                    {saved?.aiReason
+                      ? ` · ${saved.aiReason.startsWith("Excel check:") ? saved.aiReason : `Claude: ${saved.aiReason}`}`
+                      : ""}
                   </p>
                   )}
                   <div className="mt-3">

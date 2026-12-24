@@ -278,6 +278,21 @@ async function uploadBlankFile(
   return { item, driveId: itemDrive, editUrl };
 }
 
+export async function downloadCandidateWorkbook(driveFileId: string) {
+  const config = credentials();
+  const token = await accessToken();
+  if (!config || !token || !driveFileId) return null;
+  const response = await graph(
+    token,
+    `/users/${encodeURIComponent(config.user)}/drive/items/${driveFileId}/content`,
+  );
+  if (!response.ok) {
+    console.error("OneDrive could not open the candidate Excel file.", await response.text());
+    return null;
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
+
 export async function storeCandidateUpload(fileName: string, bytes: Buffer) {
   const config = credentials();
   const token = await accessToken();
