@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { getCandidateSession } from "@/lib/auth";
 import { isTaskLocked } from "@/lib/task-unlock";
 import { inviteExpiredForAttempt } from "@/lib/invite-expiry";
+import { parseJson } from "@/lib/json";
 
 export async function POST(request: Request) {
   const session = await getCandidateSession();
@@ -47,6 +48,24 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "This part is not open yet." }, { status: 403 });
   }
 
+  const existing = await prisma.response.findUnique({
+    where: {
+      attemptId_taskId: {
+        attemptId: attempt.id,
+        taskId: task.id,
+      },
+    },
+    select: { contentJson: true },
+  });
+  const incoming =
+    body.content && typeof body.content === "object" && !Array.isArray(body.content)
+      ? { ...(body.content as Record<string, unknown>) }
+      : {};
+  if (!Array.isArray(incoming.files) && existing) {
+    const previous = parseJson<Record<string, unknown>>(existing.contentJson, {});
+    if (Array.isArray(previous.files)) incoming.files = previous.files;
+  }
+
   await prisma.response.upsert({
     where: {
       attemptId_taskId: {
@@ -57,11 +76,11 @@ export async function POST(request: Request) {
     create: {
       attemptId: attempt.id,
       taskId: task.id,
-      contentJson: JSON.stringify(body.content ?? {}),
+      contentJson: JSON.stringify(incoming),
       resourceLogJson: JSON.stringify(body.resourceLog ?? {}),
     },
     update: {
-      contentJson: JSON.stringify(body.content ?? {}),
+      contentJson: JSON.stringify(incoming),
       resourceLogJson: JSON.stringify(body.resourceLog ?? {}),
       savedAt: new Date(),
     },

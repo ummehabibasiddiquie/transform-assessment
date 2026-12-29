@@ -275,12 +275,12 @@ button {
 }
 
 .briefing-html h3 {
-  margin: 1.15rem 0 0.45rem;
+  margin: 1.35rem 0 0.55rem;
   font-family: var(--font-fraunces), serif;
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-size: 1.2rem;
+  font-weight: 700;
   letter-spacing: -0.01em;
-  color: inherit;
+  color: var(--ink);
 }
 
 .briefing-html h3:first-child {
@@ -289,6 +289,7 @@ button {
 
 .briefing-html p {
   margin: 0.55rem 0;
+  font-weight: 400;
 }
 
 .briefing-html ul,
@@ -306,7 +307,13 @@ button {
 }
 
 .briefing-html li + li {
-  margin-top: 0.25rem;
+  margin-top: 0.55rem;
+}
+
+.briefing-html li strong,
+.briefing-html p strong {
+  font-weight: 700;
+  color: var(--ink);
 }
 
 .briefing-html .briefing-table {

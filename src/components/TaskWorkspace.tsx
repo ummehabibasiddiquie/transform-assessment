@@ -7,7 +7,7 @@ import { permissionText } from "@/lib/question-shape";
 import type { PracticalTaskView } from "@/lib/practical-task";
 import { ResourceFields, TaskForm, type ResourceLog } from "@/components/TaskForm";
 import { TaskFileUpload, type UploadedFile } from "@/components/TaskFileUpload";
-import { taskOnlyMaterial } from "@/lib/briefing-text";
+import { taskOnlyMaterial, uploadTaskInstructions } from "@/lib/briefing-text";
 import { BriefingHtml } from "@/components/BriefingHtml";
 
 type Task = {
@@ -126,26 +126,31 @@ export function TaskWorkspace({
         </div>
       ) : null}
       {practical ? null : (
-        <p className="mt-6 whitespace-pre-wrap text-base leading-7">{task.instructions}</p>
+        <p className="mt-6 whitespace-pre-wrap text-base leading-7">
+          {task.allowUpload ? uploadTaskInstructions(task.instructions) : task.instructions}
+        </p>
       )}
       <div className="mt-8">
-        <TaskForm
-          task={task}
-          content={content}
-          setContent={updateContent}
-          previousLearn={previousLearn}
-          practical={practical}
-        />
         {task.allowUpload ? (
           <TaskFileUpload
             taskId={task.id}
             files={Array.isArray(content.files) ? (content.files as UploadedFile[]) : []}
             onChange={(files) => updateContent((current) => ({ ...current, files }))}
           />
-        ) : null}
-        {task.aiAllowed || task.searchAllowed ? (
-          <ResourceFields log={log} setLog={updateLog} />
-        ) : null}
+        ) : (
+          <>
+            <TaskForm
+              task={task}
+              content={content}
+              setContent={updateContent}
+              previousLearn={previousLearn}
+              practical={practical}
+            />
+            {task.aiAllowed || task.searchAllowed ? (
+              <ResourceFields log={log} setLog={updateLog} />
+            ) : null}
+          </>
+        )}
       </div>
       <div className="mt-10 flex items-center justify-between gap-3">
         <Link href={previous} className="text-sm" style={{ color: "var(--ink-soft)" }}>

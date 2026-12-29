@@ -20,6 +20,22 @@ function tableCells(line: string) {
   return cells.length >= 3 ? cells : null;
 }
 
+function briefingPointHtml(text: string) {
+  const labeled = text.match(/^([^:]{2,80}):\s+(.+)$/);
+  if (labeled) {
+    return `<strong>${escapeHtml(labeled[1])}</strong> ${escapeHtml(labeled[2])}`;
+  }
+  const named = text.match(/^(.{2,70}?)\s+(\([^)]+\)(?:\s+.+)?)$/);
+  if (named) {
+    return `<strong>${escapeHtml(named[1])}</strong> ${escapeHtml(named[2])}`;
+  }
+  const lead = text.match(/^(.{8,55}?)\s+(with|on|walking|covering|detailing)\b(.*)$/i);
+  if (lead) {
+    return `<strong>${escapeHtml(lead[1])}</strong> ${escapeHtml(` ${lead[2]}${lead[3]}`)}`;
+  }
+  return escapeHtml(text);
+}
+
 function isHeading(line: string) {
   const text = line.trim();
   if (!text || text.length > 90) return false;
@@ -59,7 +75,7 @@ export function briefingToHtml(source: string) {
       while (index < lines.length) {
         const next = listItem(lines[index].trim());
         if (!next || next.kind !== kind) break;
-        items.push(`<li>${escapeHtml(next.text)}</li>`);
+        items.push(`<li>${briefingPointHtml(next.text)}</li>`);
         index += 1;
       }
       html.push(`<${kind}>${items.join("")}</${kind}>`);

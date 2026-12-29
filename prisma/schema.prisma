@@ -76,12 +76,13 @@ model Assessment {
   roleVersionId String
   name          String
   durationMin   Int
-  briefingFile  String @default("") @db.Text
+  briefingFile  String @default(dbgenerated("('')")) @db.Text
   hasFile       Boolean @default(false)
-  fileLink      String @default("") @db.Text
-  templateLink  String @default("") @db.Text
+  fileLink      String @default(dbgenerated("('')")) @db.Text
+  templateLink  String @default(dbgenerated("('')")) @db.Text
   needsBlankSheet Boolean @default(false)
   needsBlankDoc   Boolean @default(false)
+  needsUpload     Boolean @default(false)
   status        String @default("PUBLISHED")
   roleVersion   RoleVersion @relation(fields: [roleVersionId], references: [id])
   versions      AssessmentVersion[]
@@ -338,7 +339,7 @@ model AssessmentTrack {
   paperKind        String     @default("ASSESSMENT")
   onlinePaper      Boolean    @default(true)
   description      String     @default(dbgenerated("('')")) @db.Text
-  briefingFile     String     @default("") @db.Text
+  briefingFile     String     @default(dbgenerated("('')")) @db.Text
   status           String     @default("ACTIVE")
   items            BankItem[]
   interviewRounds  InterviewRound[]
@@ -350,7 +351,7 @@ model InterviewRound {
   trackId   String
   sortOrder Int
   name      String
-  purpose   String   @default("") @db.Text
+  purpose   String   @default(dbgenerated("('')")) @db.Text
   kind      String   @default("GENERAL")
   durationMin Int?
   guidance  String   @default(dbgenerated("('')")) @db.Text
@@ -436,9 +437,9 @@ model CandidateFile {
   candidateId  String
   attemptId    String?
   assessmentId String?
-  templateUrl  String   @default("") @db.Text
+  templateUrl  String   @default(dbgenerated("('')")) @db.Text
   driveFileId  String   @default("")
-  fileUrl      String   @default("") @db.Text
+  fileUrl      String   @default(dbgenerated("('')")) @db.Text
   fileName     String   @default("")
   access       String   @default("EDIT")
   createdAt    DateTime @default(now())

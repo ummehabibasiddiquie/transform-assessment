@@ -7,6 +7,48 @@ import { isTaskLocked } from "@/lib/task-unlock";
 import { inviteExpiredForAttempt } from "@/lib/invite-expiry";
 import { candidateUploadFileName } from "@/lib/candidate-file-name";
 import { storeCandidateUpload } from "@/lib/onedrive";
+import { parseJson } from "@/lib/json";
+
+type StoredFile = { name: string; size: number; stored: string };
+
+async function writeTaskFiles(attemptId: string, taskId: string, files: StoredFile[]) {
+  const existing = await prisma.response.findUnique({
+    where: { attemptId_taskId: { attemptId, taskId } },
+    select: { contentJson: true, resourceLogJson: true },
+  });
+  const content = parseJson<Record<string, unknown>>(existing?.contentJson ?? "{}", {});
+  content.files = files;
+  await prisma.response.upsert({
+    where: { attemptId_taskId: { attemptId, taskId } },
+    create: {
+      attemptId,
+      taskId,
+      contentJson: JSON.stringify(content),
+      resourceLogJson: existing?.resourceLogJson ?? "{}",
+    },
+    update: {
+      contentJson: JSON.stringify(content),
+      savedAt: new Date(),
+    },
+  });
+}
+
+function savedFiles(contentJson: string | undefined) {
+  const content = parseJson<Record<string, unknown>>(contentJson ?? "{}", {});
+  if (!Array.isArray(content.files)) return [];
+  return content.files.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const file = item as { name?: unknown; size?: unknown; stored?: unknown };
+    if (typeof file.stored !== "string" || !file.stored) return [];
+    return [
+      {
+        name: typeof file.name === "string" ? file.name : "Uploaded file",
+        size: typeof file.size === "number" ? file.size : 0,
+        stored: file.stored,
+      },
+    ];
+  });
+}
 
 const MAX_BYTES = 15 * 1024 * 1024;
 const ALLOWED = new Set(["zip", "xlsx", "xls", "docx", "doc", "pdf", "csv"]);
@@ -19,16 +61,22 @@ export async function POST(request: Request) {
 
   const form = await request.formData();
   const taskId = String(form.get("taskId") ?? "");
+  const action = String(form.get("action") ?? "upload");
   const file = form.get("file");
-  if (!taskId || !(file instanceof File) || file.size === 0) {
+  if (!taskId) {
+    return NextResponse.json({ error: "Missing task." }, { status: 400 });
+  }
+  if (action !== "remove" && (!(file instanceof File) || file.size === 0)) {
     return NextResponse.json({ error: "Choose a file to attach." }, { status: 400 });
   }
-  if (file.size > MAX_BYTES) {
+  if (file instanceof File && file.size > MAX_BYTES) {
     return NextResponse.json({ error: "That file is larger than 15 MB." }, { status: 400 });
   }
-  const ext = path.extname(file.name).replace(".", "").toLowerCase();
-  if (!ALLOWED.has(ext)) {
-    return NextResponse.json({ error: "Attach a zip, Excel, Word, PDF, or CSV file." }, { status: 400 });
+  if (file instanceof File) {
+    const ext = path.extname(file.name).replace(".", "").toLowerCase();
+    if (!ALLOWED.has(ext)) {
+      return NextResponse.json({ error: "Attach a zip, Excel, Word, PDF, or CSV file." }, { status: 400 });
+    }
   }
 
   const attempt = await prisma.attempt.findUnique({
@@ -73,6 +121,26 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "This part is not open yet." }, { status: 403 });
   }
 
+  const existing = await prisma.response.findUnique({
+    where: { attemptId_taskId: { attemptId: attempt.id, taskId: task.id } },
+    select: { contentJson: true },
+  });
+  const currentFiles = savedFiles(existing?.contentJson);
+
+  if (action === "remove") {
+    const stored = String(form.get("stored") ?? "");
+    if (!stored.startsWith(`${attempt.id}/${task.id}/`)) {
+      return NextResponse.json({ error: "That file is not on this task." }, { status: 400 });
+    }
+    const nextFiles = currentFiles.filter((item) => item.stored !== stored);
+    await writeTaskFiles(attempt.id, task.id, nextFiles);
+    return NextResponse.json({ files: nextFiles });
+  }
+
+  if (!(file instanceof File)) {
+    return NextResponse.json({ error: "Choose a file to attach." }, { status: 400 });
+  }
+
   const displayName = candidateUploadFileName({
     candidateName: attempt.candidate.name,
     roleName: attempt.assessmentVersion.assessment.roleVersion.role.name,
@@ -90,7 +158,12 @@ export async function POST(request: Request) {
     console.error("OneDrive could not store the candidate upload.", error);
   }
 
+  const saved = { name: displayName, size: file.size, stored: relative };
+  const nextFiles = [...currentFiles.filter((item) => item.stored !== relative), saved];
+  await writeTaskFiles(attempt.id, task.id, nextFiles);
+
   return NextResponse.json({
-    file: { name: displayName, size: file.size, stored: relative },
+    file: saved,
+    files: nextFiles,
   });
 }

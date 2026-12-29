@@ -101,6 +101,21 @@ function sheetRows(buffer: Buffer) {
   return rows;
 }
 
+/** Briefing text for the paper. A role-page upload keeps every Briefing row for that assessment. */
+export function workbookBriefingText(buffer: Buffer, target = "") {
+  const lines: string[] = [];
+  for (const { row } of briefingSheetRows(buffer)) {
+    const sheetCode = cell(row, "Role_Code", "Track_ID") || target;
+    const section = cell(row, "Section", "Heading");
+    const content = cell(row, "Content", "Text", "Body", "Scenario");
+    if ((!sheetCode && !target) || (!section && !content)) continue;
+    if (!target && sheetCode === "COMMON") continue;
+    if (section) lines.push(section);
+    if (content) lines.push(content, "");
+  }
+  return lines.join("\n").trim();
+}
+
 function briefingSheetRows(buffer: Buffer) {
   const workbook = XLSX.read(buffer, { type: "buffer" });
   const rows: { sheet: string; line: number; row: Record<string, unknown> }[] = [];
@@ -630,19 +645,24 @@ export async function importQuestionSheet(
     if (existing) {
       await prisma.assessmentTrack.update({
         where: { id: existing.id },
-        data: {
-          roleName,
-          level,
-          ...(testMin ? { durationMin: testMin } : {}),
-          paperKind: "ASSESSMENT",
-          ...(scenario ? { parentProfile: scenario } : {}),
-          status: "ACTIVE",
-        },
+        data: target
+          ? { paperKind: "ASSESSMENT", status: "ACTIVE" }
+          : {
+              roleName,
+              level,
+              ...(testMin ? { durationMin: testMin } : {}),
+              paperKind: "ASSESSMENT",
+              ...(scenario ? { parentProfile: scenario } : {}),
+              status: "ACTIVE",
+            },
       });
       tracks.set(roleCode, existing.id);
       tracks.set(sheetCode, existing.id);
-      trackNames.set(existing.id, `${roleName} — ${level}`);
-      if (testMin) trackDurations.set(existing.id, testMin);
+      trackNames.set(
+        existing.id,
+        target ? `${existing.roleName} — ${existing.level}` : `${roleName} — ${level}`,
+      );
+      if (testMin && !target) trackDurations.set(existing.id, testMin);
     } else {
       const created = await prisma.assessmentTrack.create({
         data: {
@@ -691,7 +711,7 @@ export async function importQuestionSheet(
       const existing = await prisma.assessmentTrack.findUnique({ where: { code: roleCode } });
       if (existing) {
         trackId = existing.id;
-        if (roleName || level || testMin) {
+        if (!target && (roleName || level || testMin)) {
           await prisma.assessmentTrack.update({
             where: { id: existing.id },
             data: {
@@ -728,7 +748,7 @@ export async function importQuestionSheet(
       trackNames.set(trackId, track ? `${track.roleName} — ${track.level}` : roleCode);
     }
 
-    if (moduleName === "ROLE" && testMin && tracks.get(roleCode)) {
+    if (moduleName === "ROLE" && testMin && !target && tracks.get(roleCode)) {
       trackDurations.set(tracks.get(roleCode)!, testMin);
     }
 
@@ -810,7 +830,7 @@ export async function importQuestionSheet(
   for (const [code, lines] of briefingByCode) {
     const trackId = tracks.get(code);
     const text = lines.join("\n").trim();
-    if (!trackId || !text) continue;
+    if (!trackId || !text || target) continue;
     await prisma.assessmentTrack.update({
       where: { id: trackId },
       data: { parentProfile: text },

@@ -6,7 +6,7 @@ import { permissionText } from "@/lib/question-shape";
 import type { PracticalTaskView } from "@/lib/practical-task";
 import { ResourceFields, TaskForm, type ResourceLog } from "@/components/TaskForm";
 import { TaskFileUpload, type UploadedFile } from "@/components/TaskFileUpload";
-import { taskOnlyMaterial } from "@/lib/briefing-text";
+import { briefingWorthShowing, taskOnlyMaterial, uploadTaskInstructions } from "@/lib/briefing-text";
 import { TaskUnlockWait } from "@/components/TaskUnlockWait";
 import { BriefingHtml } from "@/components/BriefingHtml";
 import { submitAttempt } from "@/lib/actions";
@@ -83,6 +83,8 @@ export function AssessmentPaper({
   const progress = tasks.length === 0 ? 0 : Math.round((answeredCount / tasks.length) * 100);
   const current = tasks[index] ?? tasks[0];
   const last = index >= tasks.length - 1;
+  const showBriefing = briefingWorthShowing(briefing);
+  const briefingOnTask = showBriefing && tasks.length === 1;
   const drafts = useRef<Record<string, { content: Record<string, unknown>; log: ResourceLog }>>(
     Object.fromEntries(
       tasks.map((task) => [
@@ -130,13 +132,18 @@ export function AssessmentPaper({
         </div>
       </div>
 
-      {briefing.trim() ? (
-        <details className="paper-briefing mt-8">
-          <summary className="cursor-pointer text-xs uppercase tracking-[0.16em] text-ink-soft">
-            Assessment briefing
-          </summary>
-          <BriefingHtml text={briefing} className="mt-3" />
-        </details>
+      {showBriefing && !briefingOnTask ? (
+        <section className="paper-task mt-8">
+          <div className="paper-task-head">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs uppercase tracking-[0.16em] text-ink-soft">Assessment</p>
+              <h2 className="mt-1 font-serif text-2xl tracking-tight">Briefing</h2>
+            </div>
+          </div>
+          <div className="px-5 py-5">
+            <BriefingHtml text={briefing} />
+          </div>
+        </section>
       ) : null}
 
       {workFiles.length > 0 || workFileMissing ? (
@@ -201,6 +208,7 @@ export function AssessmentPaper({
               task={task}
               taskCount={tasks.length}
               briefing={briefing}
+              paperBriefing={briefingOnTask ? briefing : ""}
               previousLearnJson={task.family === "C" ? previousLearnJson : null}
               onDraft={(content, log) => {
                 drafts.current[task.id] = { content, log };
@@ -259,6 +267,7 @@ function TaskBlock({
   task,
   taskCount,
   briefing,
+  paperBriefing = "",
   previousLearnJson,
   onAnswered,
   onDraft,
@@ -266,6 +275,7 @@ function TaskBlock({
   task: PaperTask;
   taskCount: number;
   briefing: string;
+  paperBriefing?: string;
   previousLearnJson?: string | null;
   onAnswered: (ready: boolean) => void;
   onDraft: (content: Record<string, unknown>, log: ResourceLog) => void;
@@ -343,6 +353,11 @@ function TaskBlock({
         </div>
       ) : (
         <div className="px-5 py-5">
+          {paperBriefing ? (
+            <div className="mb-5">
+              <BriefingHtml text={paperBriefing} />
+            </div>
+          ) : null}
           {task.aiAllowed || task.searchAllowed ? (
             <p className="mb-4 text-sm leading-6 text-ink-soft">
               {permissionText(task.aiAllowed, task.searchAllowed ?? task.aiAllowed)}
@@ -355,29 +370,34 @@ function TaskBlock({
             </div>
           ) : null}
           {task.practical ? null : (
-            <p className="whitespace-pre-wrap text-base leading-7">{task.instructions}</p>
+            <p className="whitespace-pre-wrap text-base leading-7">
+              {task.allowUpload ? uploadTaskInstructions(task.instructions) : task.instructions}
+            </p>
           )}
           {task.fileTaskNote ? (
             <p className="mt-4 text-sm leading-6 text-ink">{task.fileTaskNote}</p>
           ) : null}
           <div className="paper-answer mt-5">
-            <TaskForm
-              task={task}
-              content={content}
-              setContent={updateContent}
-              previousLearn={previousLearn}
-              practical={task.practical}
-            />
             {task.allowUpload ? (
               <TaskFileUpload
                 taskId={task.id}
                 files={Array.isArray(content.files) ? (content.files as UploadedFile[]) : []}
                 onChange={(files) => updateContent((current) => ({ ...current, files }))}
               />
-            ) : null}
-            {task.aiAllowed || task.searchAllowed ? (
-              <ResourceFields log={log} setLog={updateLog} />
-            ) : null}
+            ) : (
+              <>
+                <TaskForm
+                  task={task}
+                  content={content}
+                  setContent={updateContent}
+                  previousLearn={previousLearn}
+                  practical={task.practical}
+                />
+                {task.aiAllowed || task.searchAllowed ? (
+                  <ResourceFields log={log} setLog={updateLog} />
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       )}

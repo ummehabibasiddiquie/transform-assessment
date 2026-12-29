@@ -547,6 +547,7 @@ export async function assembleSelectedAssessments(
       templateLink: [...new Set(ordered.map((row) => row.assessment.templateLink.trim()).filter(Boolean))].join("\n"),
       needsBlankSheet: ordered.some((row) => row.assessment.needsBlankSheet),
       needsBlankDoc: ordered.some((row) => row.assessment.needsBlankDoc),
+      needsUpload: ordered.some((row) => row.assessment.needsUpload),
       status: "PUBLISHED",
     },
   });

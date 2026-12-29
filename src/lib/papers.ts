@@ -227,6 +227,7 @@ export async function publishedPapersForInvite(prisma: PrismaClient) {
       taskCount: version.tasks.length,
       needsBlankSheet: version.assessment.needsBlankSheet,
       needsBlankDoc: version.assessment.needsBlankDoc,
+      needsUpload: version.assessment.needsUpload,
     };
   });
 }
@@ -242,6 +243,7 @@ export type InviteRoleOption = {
     durationMin: number;
     needsBlankSheet?: boolean;
     needsBlankDoc?: boolean;
+    needsUpload?: boolean;
   }[];
 };
 
@@ -255,6 +257,7 @@ export function inviteRolesFromLibrary(
     taskCount?: number;
     needsBlankSheet?: boolean;
     needsBlankDoc?: boolean;
+    needsUpload?: boolean;
   }[],
 ): InviteRoleOption[] {
   const roles: InviteRoleOption[] = tracks.map((track) => {
@@ -268,6 +271,7 @@ export function inviteRolesFromLibrary(
         durationMin: paper.durationMin,
         needsBlankSheet: paper.needsBlankSheet,
         needsBlankDoc: paper.needsBlankDoc,
+        needsUpload: paper.needsUpload,
       }));
     return {
       code: track.code,

@@ -82,6 +82,7 @@ model Assessment {
   templateLink  String @default("") @db.Text
   needsBlankSheet Boolean @default(false)
   needsBlankDoc   Boolean @default(false)
+  needsUpload     Boolean @default(false)
   status        String @default("PUBLISHED")
   roleVersion   RoleVersion @relation(fields: [roleVersionId], references: [id])
   versions      AssessmentVersion[]

@@ -19,12 +19,57 @@ import {
   isQuestionWorkbook,
   optionsJsonFor,
   questionFileBlocker,
+  workbookBriefingText,
 } from "@/lib/question-sheet";
 import { publishNamedAssessmentPaper } from "@/lib/assemble";
 import { ensureDefaultRounds, ensureDefaultRoundsForTracks } from "@/lib/interview-setup";
 
 const PACK_SKIP = /(^|\/)(__macosx|\.ds_store|thumbs\.db)(\/|$)/i;
 const PACK_EXT = /\.(docx|doc|pdf|xlsx|xls|csv|pptx|ppt|txt|png|jpe?g)$/i;
+
+async function applyAssessmentFileChoices(
+  assessmentId: string,
+  choices: { needsBlankSheet: boolean; needsBlankDoc: boolean; needsUpload: boolean },
+  options?: { keepImportedUpload?: boolean },
+) {
+  const workInGivenFile = choices.needsBlankSheet || choices.needsBlankDoc;
+  const versions = await prisma.assessmentVersion.findMany({
+    where: { assessmentId },
+    include: { tasks: { orderBy: { sequence: "asc" }, select: { id: true, allowUpload: true } } },
+  });
+  const importedUpload = versions.some((version) => version.tasks.some((task) => task.allowUpload));
+  const needsUpload =
+    !workInGivenFile && (choices.needsUpload || Boolean(options?.keepImportedUpload && importedUpload));
+
+  await prisma.assessment.update({
+    where: { id: assessmentId },
+    data: {
+      needsBlankSheet: choices.needsBlankSheet,
+      needsBlankDoc: choices.needsBlankDoc,
+      needsUpload,
+    },
+  });
+
+  if (!needsUpload) {
+    if (!options?.keepImportedUpload || workInGivenFile) {
+      await prisma.task.updateMany({
+        where: { assessmentVersion: { assessmentId } },
+        data: { allowUpload: false },
+      });
+    }
+    return;
+  }
+
+  for (const version of versions) {
+    if (version.tasks.some((task) => task.allowUpload)) continue;
+    const last = version.tasks[version.tasks.length - 1];
+    if (!last) continue;
+    await prisma.task.update({
+      where: { id: last.id },
+      data: { allowUpload: true },
+    });
+  }
+}
 
 type PackFile = { name: string; bytes: Buffer };
 
@@ -173,16 +218,14 @@ export async function saveAssessmentTemplate(formData: FormData) {
   const trackCode = String(formData.get("trackCode") ?? "").trim();
   const needsBlankSheet = String(formData.get("needsBlankSheet") ?? "") === "on";
   const needsBlankDoc = String(formData.get("needsBlankDoc") ?? "") === "on";
+  const needsUpload = String(formData.get("needsUpload") ?? "") === "on";
   const back = `/console/library/questions/role/${encodeURIComponent(trackCode)}?assessment=${encodeURIComponent(assessmentId)}`;
   const assessment = await prisma.assessment.findUnique({ where: { id: assessmentId } });
   if (!assessment) {
     redirect(back + "&error=" + encodeURIComponent("That assessment was not found."));
   }
-  await prisma.assessment.update({
-    where: { id: assessmentId },
-    data: { needsBlankSheet, needsBlankDoc },
-  });
-  redirect(back + "&saved=" + encodeURIComponent("Blank file choice saved."));
+  await applyAssessmentFileChoices(assessmentId, { needsBlankSheet, needsBlankDoc, needsUpload });
+  redirect(back + "&saved=" + encodeURIComponent("File choice saved."));
 }
 
 export async function saveTrackDuration(formData: FormData) {
@@ -212,6 +255,7 @@ export async function importRoleQuestions(formData: FormData) {
   const file = formData.get("file");
   const needsBlankSheet = String(formData.get("needsBlankSheet") ?? "") === "on";
   const needsBlankDoc = String(formData.get("needsBlankDoc") ?? "") === "on";
+  const needsUpload = String(formData.get("needsUpload") ?? "") === "on";
   if (!(file instanceof File) || file.size === 0) {
     redirect("/console/library?error=" + encodeURIComponent("Choose the Excel question file."));
   }
@@ -300,10 +344,18 @@ export async function importRoleQuestions(formData: FormData) {
         summary.importedSourceIds,
         { hasFile: fileFlag.hasFile, briefingFile: "", fileLink },
       );
-      await prisma.assessment.update({
-        where: { id: published.assessment.id },
-        data: { needsBlankSheet, needsBlankDoc },
-      });
+      await applyAssessmentFileChoices(
+        published.assessment.id,
+        { needsBlankSheet, needsBlankDoc, needsUpload },
+        { keepImportedUpload: true },
+      );
+      const briefing = workbookBriefingText(buffer, trackCode);
+      if (briefing) {
+        await prisma.assessmentVersion.update({
+          where: { id: published.version.id },
+          data: { instructions: briefing },
+        });
+      }
       const publishedTrack = await prisma.assessmentTrack.findUnique({
         where: { code: trackCode },
         select: { id: true },

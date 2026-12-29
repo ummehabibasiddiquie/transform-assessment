@@ -115,7 +115,9 @@ export function InviteFields({
                     {paper.label}
                     {paper.needsBlankSheet || paper.needsBlankDoc
                       ? ` · Blank ${[paper.needsBlankSheet ? "Excel" : "", paper.needsBlankDoc ? "Word" : ""].filter(Boolean).join(" and ")} for this candidate`
-                      : ""}
+                      : paper.needsUpload
+                        ? " · Candidate uploads a zip or document"
+                        : ""}
                   </span>
                 </label>
               ))}

@@ -11,6 +11,7 @@ import {
   TEST_DURATION_MIN,
 } from "@/lib/invite-email";
 import { candidateOpenFiles, parseFileLinks } from "@/lib/briefing-files";
+import { formatIndiaDateTime } from "@/lib/dates";
 
 export default async function CandidateIntroPage({
   params,
@@ -27,6 +28,7 @@ export default async function CandidateIntroPage({
           assessment: {
             include: { roleVersion: { include: { role: true } } },
           },
+          tasks: { select: { allowUpload: true } },
         },
       },
       attempts: true,
@@ -52,6 +54,9 @@ export default async function CandidateIntroPage({
         : assessment.needsBlankSheet
           ? "Excel file"
           : "";
+  const canUploadFiles =
+    !workFileLabel && version.tasks.some((task) => task.allowUpload);
+  const completeByLabel = invite.completeBy ? formatIndiaDateTime(invite.completeBy) : "";
 
   return (
     <main className="min-h-screen bg-paper text-ink">
@@ -64,6 +69,13 @@ export default async function CandidateIntroPage({
           <ul className="list-disc space-y-2 pl-5">
             <li>Sit in a quiet place where you will not be interrupted.</li>
             <li>This test will take {duration}. Set aside that full time before you start.</li>
+            {completeByLabel ? (
+              <li>
+                Complete this assessment by {completeByLabel}. After that time this link stops
+                working. You cannot open the test, save answers
+                {canUploadFiles ? ", upload files," : ","} or submit.
+              </li>
+            ) : null}
             <li>Use a stable internet connection. Keep this page open until you submit.</li>
             <li>Use a laptop or desktop if you can. A phone screen is harder for this test.</li>
             <li>Read each task carefully. Answers save as you type.</li>
@@ -72,6 +84,17 @@ export default async function CandidateIntroPage({
                 This assessment has a {workFileLabel}. After you start, use the button on the assessment
                 page. If a task asks for the working file, do it in the given {workFileLabel}. File
                 upload is not used.
+              </li>
+            ) : null}
+            {canUploadFiles ? (
+              <li>
+                If a task asks for a file, upload it on that task. Put the work in the file. You do
+                not need to type an answer on that task. Each file can be a zip, Word, Excel, PDF,
+                or CSV, up to 15 MB. Finish the upload before you submit
+                {completeByLabel
+                  ? `. After ${completeByLabel} the upload option stops working`
+                  : ""}
+                .
               </li>
             ) : null}
             {hasOpenFiles ? (

@@ -160,6 +160,7 @@ export default async function LibraryPage({
                                   : " · No files"}
                                 {paper.needsBlankSheet ? " · Blank Excel" : ""}
                                 {paper.needsBlankDoc ? " · Blank Word" : ""}
+                                {paper.needsUpload ? " · Upload" : ""}
                               </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-3">

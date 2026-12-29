@@ -127,17 +127,29 @@ export default async function RoleQuestionsPage({
               />
               <span>This assessment needs a blank Word file</span>
             </label>
+            <label className="flex items-start gap-2 text-sm text-staff-body">
+              <input
+                type="checkbox"
+                name="needsUpload"
+                defaultChecked={
+                  selected.needsUpload || selectedVersion.tasks.some((task) => task.allowUpload)
+                }
+                className="mt-1"
+              />
+              <span>This assessment needs the candidate to upload a zip or document</span>
+            </label>
             <p className="text-sm text-staff-muted">
-              When this assessment is selected for a candidate, a new blank file is created for that
-              candidate and the link is added to their assessment. The next candidate gets a new blank
-              file. Tasks that need a working file are done in that given Excel or Word file. File upload is
-              not used.
+              Tick a blank Excel or Word box only when the candidate must work in that given file.
+              A new blank file is created for each candidate. File upload is not used then. Tick the
+              upload box when the candidate should send work back as a zip, Word, Excel, PDF, or CSV.
+              Leave the blank-file boxes empty for that. If no task already asks for a file, the
+              upload box appears on the last task.
             </p>
             <SubmitButton
               pendingText="Saving…"
               className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
             >
-              Save blank file choice
+              Save file choice
             </SubmitButton>
           </form>
           {selectedVersion.instructions.trim() ? (
@@ -162,6 +174,9 @@ export default async function RoleQuestionsPage({
                   <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-staff-body">
                     {task.instructions}
                   </p>
+                  {task.allowUpload && !selected.needsBlankSheet && !selected.needsBlankDoc ? (
+                    <p className="mt-2 text-sm text-staff-muted">The candidate can upload a zip or document on this task.</p>
+                  ) : null}
                   {task.key?.answerKey ? (
                     <p className="mt-2 text-sm text-staff-muted">Answer key: {task.key.answerKey}</p>
                   ) : null}
@@ -196,6 +211,7 @@ export default async function RoleQuestionsPage({
                           : " · No files"}
                         {paper.needsBlankSheet ? " · Blank Excel" : ""}
                         {paper.needsBlankDoc ? " · Blank Word" : ""}
+                        {paper.needsUpload ? " · Upload" : ""}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
@@ -227,11 +243,11 @@ export default async function RoleQuestionsPage({
         <p className="text-sm leading-6 text-staff-body">
           Name it, then upload its Excel. Put File_Link on the Roles sheet only when the online
           test needs a Word, Excel, or PDF link. Set Has_File to Yes only when those files are in
-          the zip. Set Allow_Upload to Yes only on a task that should receive a file back. If this
-          assessment needs a blank Excel or Word file, those tasks are done in the given file and
-          upload is not used. If none of those are set, the candidate sees no file option. Each
-          assessment on this role needs its own name. A name already used on this role cannot be
-          added again.
+          the zip. Tick the upload box when the candidate must send work back as a zip or document.
+          If this assessment needs a blank Excel or Word file, those tasks are done in the given
+          file and upload is not used. If none of those are set, the candidate sees no file option.
+          Each assessment on this role needs its own name. A name already used on this role cannot
+          be added again.
         </p>
         <input type="hidden" name="trackCode" value={code} />
         <input type="hidden" name="mode" value="add" />
@@ -264,6 +280,20 @@ export default async function RoleQuestionsPage({
             Tick these only when the candidate must work in an Excel or Word file. Each candidate
             receives a new blank file. The file from an earlier candidate is not reused. Tasks that need
             a working file are done in that given file. File upload is not used.
+          </p>
+        </fieldset>
+        <fieldset className="space-y-2">
+          <legend className="text-xs uppercase tracking-[0.16em] text-staff-muted">
+            Zip or document upload from the candidate
+          </legend>
+          <label className="flex items-start gap-2 text-sm text-staff-body">
+            <input type="checkbox" name="needsUpload" className="mt-1" />
+            <span>This assessment needs the candidate to upload a zip or document</span>
+          </label>
+          <p className="text-sm text-staff-muted">
+            Tick this when the candidate should send work back. The upload box appears on the last
+            task, unless the Excel already sets Allow_Upload on a task. Leave the blank Excel and
+            Word boxes empty. Each file can be a zip, Word, Excel, PDF, or CSV, up to 15 MB.
           </p>
         </fieldset>
         <p className="text-sm">
