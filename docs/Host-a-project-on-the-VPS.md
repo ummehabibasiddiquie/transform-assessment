@@ -220,9 +220,13 @@ On the server, inside that app’s folder only:
 cd /var/www/transform-assessment
 git pull
 npm install
+npx prisma generate
+npx prisma db push
 npm run build
 pm2 restart transform-assessment
 ```
+
+`prisma db push` adds any new database columns. It keeps existing candidates and assessments. Do not run `npm run db:reset`.
 
 Do this for the app you changed. Do not restart the other apps unless you meant to.
 

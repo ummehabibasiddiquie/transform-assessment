@@ -8,16 +8,27 @@ import { currentRoundLabel, roundsForCandidate, trackForCandidate } from "@/lib/
 import { ensureDefaultRounds } from "@/lib/interview-setup";
 import { ensureHiringProcess, ensureHiringProcesses, ensureSysAdminTracks } from "@/lib/hiring-process";
 
+const PAGE_SIZE = 10;
+
+function candidatesHref(q: string, status: string, page: number) {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (status) params.set("status", status);
+  if (page > 1) params.set("page", String(page));
+  const query = params.toString();
+  return query ? `/console/candidates?${query}` : "/console/candidates";
+}
+
 export default async function CandidatesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; status?: string }>;
+  searchParams: Promise<{ q?: string; status?: string; page?: string }>;
 }) {
   const staff = await requireStaff("viewCandidates");
   await ensureHrExecutiveTracks(prisma);
   await ensureSysAdminTracks(prisma);
   await ensureHiringProcesses(prisma);
-  const { q = "", status = "" } = await searchParams;
+  const { q = "", status = "", page: pageParam = "1" } = await searchParams;
   const tracks = await prisma.assessmentTrack.findMany({
     select: { code: true, roleName: true, level: true },
   });
@@ -25,36 +36,46 @@ export default async function CandidatesPage({
   const submittedStatuses = ["COMPLETED", "REVIEWED", "DECIDED"];
   const statusFilter =
     evaluator && !submittedStatuses.includes(status) ? "" : status;
-  const candidates = await prisma.candidate.findMany({
-    where: {
-      AND: [
-        evaluator
-          ? {
-              OR: [
-                { status: statusFilter || { in: submittedStatuses } },
-                { roundRecords: { some: { interviewerId: staff.userId } } },
-                { invites: { some: { completeBy: { lt: new Date(Date.now() - 60_000) } } } },
-              ],
-            }
-          : statusFilter
-            ? { status: statusFilter }
-            : {},
-        q
-          ? {
-              OR: [
-                { name: { contains: q } },
-                { email: { contains: q } },
-                {
-                  invites: {
-                    some: { assessmentVersion: { assessment: { name: { contains: q } } } },
-                  },
-                },
-              ],
-            }
+  const where = {
+    AND: [
+      evaluator
+        ? {
+            OR: [
+              { status: statusFilter || { in: submittedStatuses } },
+              { roundRecords: { some: { interviewerId: staff.userId } } },
+              { invites: { some: { completeBy: { lt: new Date(Date.now() - 60_000) } } } },
+            ],
+          }
+        : statusFilter
+          ? { status: statusFilter }
           : {},
-      ],
-    },
+      q
+        ? {
+            OR: [
+              { name: { contains: q } },
+              { email: { contains: q } },
+              {
+                invites: {
+                  some: { assessmentVersion: { assessment: { name: { contains: q } } } },
+                },
+              },
+            ],
+          }
+        : {},
+    ],
+  };
+  const total = await prisma.candidate.count({ where });
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const requestedPage = Number.parseInt(pageParam, 10);
+  const page = Math.min(
+    totalPages,
+    Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1,
+  );
+  const candidates = await prisma.candidate.findMany({
+    where,
     orderBy: { createdAt: "desc" },
+    skip: (page - 1) * PAGE_SIZE,
+    take: PAGE_SIZE,
     include: {
       attempts: { orderBy: { startedAt: "desc" }, take: 1 },
       decisions: { orderBy: { createdAt: "desc" }, take: 1 },
@@ -162,7 +183,11 @@ export default async function CandidatesPage({
         </button>
       </form>
 
-      <p className="text-sm text-staff-muted">{candidates.length} people</p>
+      <p className="text-sm text-staff-muted">
+        {total === 0
+          ? "0 people"
+          : `Showing ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} of ${total}`}
+      </p>
       <CandidateTable
         candidates={candidates.map((candidate) => {
           const track = tracks.find((item) => item.code === candidate.trackCode);
@@ -173,6 +198,37 @@ export default async function CandidatesPage({
           };
         })}
       />
+      {totalPages > 1 ? (
+        <nav className="flex flex-wrap items-center justify-between gap-3" aria-label="Candidate pages">
+          {page > 1 ? (
+            <Link
+              href={candidatesHref(q, statusFilter, page - 1)}
+              className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
+            >
+              Previous
+            </Link>
+          ) : (
+            <span className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-muted">
+              Previous
+            </span>
+          )}
+          <p className="text-sm text-staff-muted">
+            Page {page} of {totalPages}
+          </p>
+          {page < totalPages ? (
+            <Link
+              href={candidatesHref(q, statusFilter, page + 1)}
+              className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-strong"
+            >
+              Next
+            </Link>
+          ) : (
+            <span className="rounded-md border border-staff-line px-4 py-2 text-sm text-staff-muted">
+              Next
+            </span>
+          )}
+        </nav>
+      ) : null}
     </div>
   );
 }
