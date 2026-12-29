@@ -340,7 +340,7 @@ export default async function CandidateDetailPage({
         <h1 className="mt-2 font-serif text-4xl text-staff-strong">{candidate.name}</h1>
         {invite?.assessmentVersion ? (
           <p className="mt-2 text-base text-staff-accent">
-            Role applied for: {invite.assessmentVersion.assessment.name}
+            Role applied for: {invite.assessmentVersion.assessment.roleVersion.role.name}
           </p>
         ) : null}
         <p className="mt-2 text-sm text-staff-body">

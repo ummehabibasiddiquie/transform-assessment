@@ -8,6 +8,7 @@ import {
   formatDuration,
   HR_CONTACT_EMAIL,
   HR_CONTACT_PHONE,
+  roleNameForMail,
   TEST_DURATION_MIN,
 } from "@/lib/invite-email";
 import { candidateOpenFiles, parseFileLinks } from "@/lib/briefing-files";
@@ -62,7 +63,7 @@ export default async function CandidateIntroPage({
     <main className="min-h-screen bg-paper text-ink">
       <div className="mx-auto max-w-2xl px-5 py-12 lg:py-20">
         <p className="text-xs tracking-wide text-ink-soft">{COMPANY_NAME}</p>
-        <h1 className="mt-4 font-serif text-4xl tracking-tight">{role.name}</h1>
+        <h1 className="mt-4 font-serif text-4xl tracking-tight">{roleNameForMail(role.name)}</h1>
         <p className="mt-6 text-sm text-ink-soft">Hello {invite.candidate.name}.</p>
         <div className="mt-8 space-y-4 rounded-lg border border-line bg-paper-2 p-5 text-base leading-7">
           <p className="text-sm font-medium">Before you start</p>

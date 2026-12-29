@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { getCandidateSession } from "@/lib/auth";
-import { COMPANY_NAME } from "@/lib/invite-email";
+import { COMPANY_NAME, roleNameForMail } from "@/lib/invite-email";
 import { parsePracticalPrompt } from "@/lib/practical-task";
 import { isTaskLocked, remainingUnlockMs } from "@/lib/task-unlock";
 import {
@@ -114,7 +114,7 @@ export default async function CandidatePaperPage({
       </header>
       <AssessmentPaper
         token={token}
-        paperName={attempt.assessmentVersion.assessment.roleVersion.role.name}
+        paperName={roleNameForMail(attempt.assessmentVersion.assessment.roleVersion.role.name)}
         briefing={attempt.assessmentVersion.instructions}
         files={files}
         workFiles={workFiles}

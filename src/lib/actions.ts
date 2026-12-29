@@ -215,7 +215,7 @@ export async function inviteCandidate(formData: FormData) {
   }
   
   const candidate = await prisma.candidate.create({
-    data: { name, email, status: "INVITED" },
+    data: { name, email, status: "INVITED", trackCode },
   });
   const token = randomBytes(18).toString("hex");
   const invite = await prisma.invite.create({

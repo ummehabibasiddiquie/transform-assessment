@@ -193,7 +193,9 @@ export default async function CandidatesPage({
           const track = tracks.find((item) => item.code === candidate.trackCode);
           return {
             ...candidate,
-            roleLabel: track ? trackLabel(track) : undefined,
+            roleLabel: track
+              ? trackLabel(track)
+              : candidate.invites[0]?.assessmentVersion.assessment.roleVersion.role.name,
             currentRound: currentRounds[candidate.id],
           };
         })}

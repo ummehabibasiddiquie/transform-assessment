@@ -13,7 +13,9 @@ export type CandidateRow = {
   invites: {
     createdAt: Date;
     emailSentAt: Date | null;
-    assessmentVersion: { assessment: { name: string } };
+    assessmentVersion: {
+      assessment: { name: string; roleVersion?: { role: { name: string } } };
+    };
   }[];
   roleLabel?: string;
   currentRound?: string;
@@ -66,7 +68,7 @@ export function CandidateTable({ candidates }: { candidates: CandidateRow[] }) {
                   </td>
                   <td className="px-4 py-3 text-staff-body">
                     {candidate.roleLabel ||
-                      candidate.invites[0]?.assessmentVersion.assessment.name ||
+                      candidate.invites[0]?.assessmentVersion.assessment.roleVersion?.role.name ||
                       "—"}
                   </td>
                   <td className="px-4 py-3 text-staff-body">
