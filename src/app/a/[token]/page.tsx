@@ -86,17 +86,6 @@ export default async function CandidateIntroPage({
                 upload is not used.
               </li>
             ) : null}
-            {canUploadFiles ? (
-              <li>
-                If a task asks for a file, upload it on that task. Put the work in the file. You do
-                not need to type an answer on that task. Each file can be a zip, Word, Excel, PDF,
-                or CSV, up to 15 MB. Finish the upload before you submit
-                {completeByLabel
-                  ? `. After ${completeByLabel} the upload option stops working`
-                  : ""}
-                .
-              </li>
-            ) : null}
             {hasOpenFiles ? (
               <li>This assessment has files to open. Use the links on the assessment page.</li>
             ) : null}

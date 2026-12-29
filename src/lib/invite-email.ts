@@ -116,7 +116,7 @@ export function inviteEmailHtml(fields: InviteEmailFields) {
 </head>
 <body style="margin:0; padding:0; ${font}">
 Dear ${name},<br /><br />
-Thank you for applying for the ${role} role at ${COMPANY_NAME}. We truly appreciate the time and interest you have shown in joining our team.<br /><br />
+Thank you for applying for the <b>${role}</b> role at ${COMPANY_NAME}. We truly appreciate the time and interest you have shown in joining our team.<br /><br />
 After reviewing your profile, we are pleased to invite you to the next stage of our selection process, which is an online assessment. This test will help us better understand your skills and how they align with the role.<br /><br />
 <b>Test Link:</b><br />
 <a href="${testLink}" style="${link}">${testLink}</a><br /><br />
