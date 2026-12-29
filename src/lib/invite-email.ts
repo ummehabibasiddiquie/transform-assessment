@@ -61,15 +61,27 @@ export function formatDuration(minutes: number) {
   return `${value} minutes`;
 }
 
+export function roleNameForMail(roleLabel: string, knownRoleName?: string | null) {
+  const known = knownRoleName?.trim() ?? "";
+  if (known) return known;
+  const label = roleLabel.trim();
+  for (const marker of [" — ", " – ", " - "]) {
+    const at = label.lastIndexOf(marker);
+    if (at > 0) return label.slice(0, at).trim();
+  }
+  return label;
+}
+
 export function inviteEmailSubject(roleName: string) {
-  return `Next Step in Your Application for ${roleName} Role at ${COMPANY_NAME}`;
+  return `Next Step in Your Application for ${roleNameForMail(roleName)} Role at ${COMPANY_NAME}`;
 }
 
 export function inviteEmailText(fields: InviteEmailFields) {
+  const roleName = roleNameForMail(fields.roleName);
   return [
     `Dear ${fields.candidateName},`,
     "",
-    `Thank you for applying for the ${fields.roleName} role at ${COMPANY_NAME}. We truly appreciate the time and interest you have shown in joining our team.`,
+    `Thank you for applying for the ${roleName} role at ${COMPANY_NAME}. We truly appreciate the time and interest you have shown in joining our team.`,
     "",
     "After reviewing your profile, we are pleased to invite you to the next stage of our selection process, which is an online assessment. This test will help us better understand your skills and how they align with the role.",
     "",
@@ -93,7 +105,7 @@ export function inviteEmailHtml(fields: InviteEmailFields) {
   const font = "font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 20px; color: #222222;";
   const link = "font-family: Arial, Helvetica, sans-serif; color: #1a73e8; text-decoration: underline;";
   const name = escapeHtml(fields.candidateName);
-  const role = escapeHtml(fields.roleName);
+  const role = escapeHtml(roleNameForMail(fields.roleName));
   const testLink = escapeHtml(fields.testLink);
   const completeBy = escapeHtml(fields.completeBy);
   const duration = escapeHtml(fields.duration);

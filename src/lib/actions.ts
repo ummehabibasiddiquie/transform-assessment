@@ -32,7 +32,9 @@ import {
   inviteEmailHtml,
   inviteEmailSubject,
   inviteEmailText,
+  roleNameForMail,
 } from "@/lib/invite-email";
+import { findTrackForRoleLabel } from "@/lib/interview-setup";
 
 export async function loginStaff(formData: FormData) {
   const email = String(formData.get("email") ?? "")
@@ -338,9 +340,17 @@ async function sendInviteMail({
     throw new Error("Invite this candidate first.");
   }
   const testLink = `${appUrl(await headers())}/a/${invite.token}`;
+  const roleLabel = invite.assessmentVersion.assessment.roleVersion.role.name;
+  const track =
+    (candidate.trackCode
+      ? await prisma.assessmentTrack.findUnique({
+          where: { code: candidate.trackCode },
+          select: { roleName: true },
+        })
+      : null) ?? (await findTrackForRoleLabel(prisma, roleLabel));
   const fields = {
     candidateName: candidate.name,
-    roleName: invite.assessmentVersion.assessment.roleVersion.role.name,
+    roleName: roleNameForMail(roleLabel, track?.roleName),
     testLink,
     completeBy: formatCompleteBy(completeBy),
     duration: formatDuration(invite.assessmentVersion.assessment.durationMin),
