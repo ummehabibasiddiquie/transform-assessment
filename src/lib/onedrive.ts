@@ -161,6 +161,12 @@ async function graph(token: string, path: string, init: RequestInit = {}) {
   });
 }
 
+async function graphAbsolute(token: string, url: string) {
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
 function blankWorkbook() {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[]]), "Sheet1");
@@ -278,7 +284,7 @@ async function uploadBlankFile(
   return { item, driveId: itemDrive, editUrl };
 }
 
-export async function downloadCandidateWorkbook(driveFileId: string) {
+export async function downloadDriveFile(driveFileId: string) {
   const config = credentials();
   const token = await accessToken();
   if (!config || !token || !driveFileId) return null;
@@ -287,19 +293,103 @@ export async function downloadCandidateWorkbook(driveFileId: string) {
     `/users/${encodeURIComponent(config.user)}/drive/items/${driveFileId}/content`,
   );
   if (!response.ok) {
-    console.error("OneDrive could not open the candidate Excel file.", await response.text());
+    console.error("OneDrive could not open the candidate file.", await response.text());
     return null;
   }
   return Buffer.from(await response.arrayBuffer());
 }
 
+export async function downloadCandidateWorkbook(driveFileId: string) {
+  return downloadDriveFile(driveFileId);
+}
+
+export async function downloadDriveFileByName(fileName: string) {
+  const found = await findDriveFileByName(fileName);
+  return found?.bytes ?? null;
+}
+
+async function listDriveFolderFiles(token: string, user: string, folderId: string) {
+  const items: GraphItem[] = [];
+  let nextPath: string | null =
+    `/users/${encodeURIComponent(user)}/drive/items/${folderId}/children?$select=id,name&$top=200`;
+  while (nextPath) {
+    const response = nextPath.startsWith("http")
+      ? await graphAbsolute(token, nextPath)
+      : await graph(token, nextPath);
+    if (!response.ok) break;
+    const body = (await response.json()) as {
+      value?: GraphItem[];
+      "@odata.nextLink"?: string;
+    };
+    items.push(...(body.value ?? []));
+    nextPath = body["@odata.nextLink"] ?? null;
+  }
+  return items;
+}
+
+export async function findDriveFileByName(fileName: string) {
+  const config = credentials();
+  const token = await accessToken();
+  const cleanName = fileName.trim();
+  if (!config || !token || !cleanName || cleanName.includes("/") || cleanName.includes("..")) {
+    return null;
+  }
+  const encodedPath = encodedFolderPath();
+  const byPath = await graph(
+    token,
+    `/users/${encodeURIComponent(config.user)}/drive/root:/${encodedPath}/${encodeURIComponent(cleanName)}`,
+  );
+  if (byPath.ok) {
+    const item = (await byPath.json()) as GraphItem;
+    const bytes = item.id ? await downloadDriveFile(item.id) : null;
+    if (item.id && bytes) return { id: item.id, name: item.name || cleanName, bytes };
+  }
+  try {
+    const folder = await ensureFolder(token, config.user);
+    const listed = await listDriveFolderFiles(token, config.user, folder.id);
+    const match =
+      listed.find((item) => item.name === cleanName) ??
+      listed.find((item) => item.name?.toLowerCase() === cleanName.toLowerCase());
+    if (!match?.id) return null;
+    const bytes = await downloadDriveFile(match.id);
+    if (!bytes) return null;
+    return { id: match.id, name: match.name || cleanName, bytes };
+  } catch (error) {
+    console.error("OneDrive could not look up the candidate file.", error);
+    return null;
+  }
+}
+
+export async function findDriveFileByHint(hint: string, preferName = "") {
+  const config = credentials();
+  const token = await accessToken();
+  const query = hint.trim();
+  if (!config || !token || query.length < 4) return null;
+  try {
+    const folder = await ensureFolder(token, config.user);
+    const listed = await listDriveFolderFiles(token, config.user, folder.id);
+    const lowerHint = query.toLowerCase();
+    const lowerPrefer = preferName.trim().toLowerCase();
+    const match =
+      listed.find((item) => (item.name || "").toLowerCase() === lowerPrefer) ??
+      listed.find((item) => (item.name || "").toLowerCase().includes(lowerHint));
+    if (!match?.id) return null;
+    const bytes = await downloadDriveFile(match.id);
+    if (!bytes) return null;
+    return { id: match.id, name: match.name || query, bytes };
+  } catch (error) {
+    console.error("OneDrive could not search for the candidate file.", error);
+    return null;
+  }
+}
+
 export async function storeCandidateUpload(fileName: string, bytes: Buffer) {
   const config = credentials();
   const token = await accessToken();
-  if (!config || !token) return false;
+  if (!config || !token) return "";
   const folder = await ensureFolder(token, config.user);
-  await uploadBytes(token, config.user, folder, fileName, bytes);
-  return true;
+  const item = await uploadBytes(token, config.user, folder, fileName, bytes);
+  return item.id || "";
 }
 
 export async function prepareCandidateBlankFiles(input: {

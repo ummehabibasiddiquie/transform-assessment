@@ -13,6 +13,7 @@ import {
   type WorkbookEvidence,
 } from "./excel-score";
 import { downloadCandidateWorkbook } from "./onedrive";
+import { uploadEvidenceFromResponse } from "./upload-evidence";
 
 const MODEL = "claude-sonnet-5-5";
 
@@ -160,29 +161,32 @@ export async function scoreAttemptWithClaude(
   const assessment = attempt.assessmentVersion.assessment;
   const workbook = assessment.needsBlankSheet ? await loadAttemptWorkbook(attempt.id, attempt.candidate.id) : null;
   const excelMarks = new Map<string, { mark: number; reason: string }>();
-  const answers: AnswerRow[] = attempt.assessmentVersion.tasks.map((task) => {
+  const answers: AnswerRow[] = [];
+  for (const task of attempt.assessmentVersion.tasks) {
     const response = attempt.responses.find((item) => item.taskId === task.id);
     const written = flattenAnswer(response?.contentJson, response?.resourceLogJson);
+    const uploaded = await uploadEvidenceFromResponse(response?.contentJson);
+    const combined = [written, uploaded].filter(Boolean).join("\n\n");
     const excelTask = isExcelScoredTask(task, assessment);
     const key = [task.key?.answerKey, task.key?.rubric].filter(Boolean).join("\n");
     if (excelTask) {
       const checked = scoreExcelTask({
         answerKey: task.key?.answerKey ?? "",
         workbook,
-        writtenAnswer: written,
+        writtenAnswer: combined,
       });
       if (checked) excelMarks.set(task.id, checked);
     }
-    return {
+    answers.push({
       sequence: task.sequence,
       title: task.title,
       instructions: clip(task.instructions, 4000),
       evidenceNotes: clip(task.evidenceNotes, 2000),
       answerKey: clip(key, 6000),
       needsMark: !isAutoMarked(task),
-      answer: clip(excelTask ? workbookAnswer(workbook, written) : written, 8000),
-    };
-  });
+      answer: clip(excelTask ? workbookAnswer(workbook, combined) : combined, uploaded ? 20000 : 8000),
+    });
+  }
   if (answers.every((item) => !item.answer.trim()) && !workbook?.text.trim()) {
     throw new Error("This candidate has no saved answers to score.");
   }
@@ -253,7 +257,7 @@ function buildPrompt(competencies: CompetencyRow[], answers: AnswerRow[]) {
     .join("\n\n---\n\n");
   const toMark = answers.filter((item) => item.needsMark).map((item) => item.sequence);
 
-  return `Score this assessment. Use the candidate's written answers, the Excel workbook text when it is included, the answer keys, and the rubric. For a task done in the given Excel file, score the workbook. An empty text box is not a wrong answer when the workbook contains that task's work. Do not decide hire or no hire.
+  return `Score this assessment. Use the candidate's written answers, the Excel workbook text when it is included, uploaded zip or document contents when they are included, the answer keys, and the rubric. For a task done in the given Excel file, score the workbook. For a task done in an uploaded zip, score the zip file list and the readable files inside it. An empty text box is not a wrong answer when the workbook or uploaded file contains that task's work. If the system says it could not open an uploaded file, do not mark the task WRONG only for that reason. Say the file could not be opened. Do not decide hire or no hire.
 
 1. Competencies: 5 is exceptional, 3 is acceptable, 1 is poor. Use 2 and 4 when the answer sits between those descriptions. A missing or empty answer is 1.
 2. Marks: for every task labelled [MARK] (tasks ${toMark.join(", ") || "none"}), compare the answer with its answer key and give CORRECT, PARTLY, or WRONG. CORRECT means it covers the key points of the answer key. PARTLY means some key points are right but important ones are missing or wrong. WRONG means it misses the key points, contradicts the key, or is empty.
@@ -346,7 +350,9 @@ function parseScores(text: string, competencies: CompetencyRow[]): DraftScore[] 
 }
 
 function flattenAnswer(contentJson?: string, resourceLogJson?: string) {
-  const content = flatten(parseJson(contentJson || "{}", {}));
+  const parsed = parseJson<Record<string, unknown>>(contentJson || "{}", {});
+  const { files: _files, ...rest } = parsed;
+  const content = flatten(rest);
   const log = flatten(parseJson(resourceLogJson || "{}", {}));
   return [content, log ? `Tools and checks:\n${log}` : ""].filter(Boolean).join("\n");
 }

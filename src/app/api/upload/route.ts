@@ -1,4 +1,3 @@
-import { mkdir, writeFile } from "fs/promises";
 import path from "path";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -6,12 +5,16 @@ import { getCandidateSession } from "@/lib/auth";
 import { isTaskLocked } from "@/lib/task-unlock";
 import { inviteExpiredForAttempt } from "@/lib/invite-expiry";
 import { candidateUploadFileName } from "@/lib/candidate-file-name";
-import { storeCandidateUpload } from "@/lib/onedrive";
+import { oneDriveConfigured, storeCandidateUpload } from "@/lib/onedrive";
 import { parseJson } from "@/lib/json";
+import {
+  parseStoredUploads,
+  publicUpload,
+  saveCandidateUploadBytes,
+  type StoredUpload,
+} from "@/lib/candidate-uploads";
 
-type StoredFile = { name: string; size: number; stored: string };
-
-async function writeTaskFiles(attemptId: string, taskId: string, files: StoredFile[]) {
+async function writeTaskFiles(attemptId: string, taskId: string, files: StoredUpload[]) {
   const existing = await prisma.response.findUnique({
     where: { attemptId_taskId: { attemptId, taskId } },
     select: { contentJson: true, resourceLogJson: true },
@@ -34,20 +37,7 @@ async function writeTaskFiles(attemptId: string, taskId: string, files: StoredFi
 }
 
 function savedFiles(contentJson: string | undefined) {
-  const content = parseJson<Record<string, unknown>>(contentJson ?? "{}", {});
-  if (!Array.isArray(content.files)) return [];
-  return content.files.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const file = item as { name?: unknown; size?: unknown; stored?: unknown };
-    if (typeof file.stored !== "string" || !file.stored) return [];
-    return [
-      {
-        name: typeof file.name === "string" ? file.name : "Uploaded file",
-        size: typeof file.size === "number" ? file.size : 0,
-        stored: file.stored,
-      },
-    ];
-  });
+  return parseStoredUploads(contentJson);
 }
 
 const MAX_BYTES = 15 * 1024 * 1024;
@@ -134,7 +124,7 @@ export async function POST(request: Request) {
     }
     const nextFiles = currentFiles.filter((item) => item.stored !== stored);
     await writeTaskFiles(attempt.id, task.id, nextFiles);
-    return NextResponse.json({ files: nextFiles });
+    return NextResponse.json({ files: nextFiles.map(publicUpload) });
   }
 
   if (!(file instanceof File)) {
@@ -149,21 +139,38 @@ export async function POST(request: Request) {
   const bytes = Buffer.from(await file.arrayBuffer());
   const safeName = `${Date.now()}-${displayName}`;
   const relative = path.posix.join(attempt.id, task.id, safeName);
-  const folder = path.join(process.cwd(), "uploads", "candidate", attempt.id, task.id);
-  await mkdir(folder, { recursive: true });
-  await writeFile(path.join(folder, safeName), bytes);
+  let diskSaved = false;
   try {
-    await storeCandidateUpload(displayName, bytes);
+    await saveCandidateUploadBytes(relative, bytes);
+    diskSaved = true;
+  } catch (error) {
+    console.error("Could not save the candidate upload on disk.", error);
+  }
+  let driveFileId = "";
+  try {
+    driveFileId = await storeCandidateUpload(displayName, bytes);
   } catch (error) {
     console.error("OneDrive could not store the candidate upload.", error);
   }
+  if (oneDriveConfigured() && !driveFileId) {
+    return NextResponse.json(
+      { error: "The file could not be saved to OneDrive. Try again." },
+      { status: 500 },
+    );
+  }
+  if (!diskSaved && !driveFileId) {
+    return NextResponse.json(
+      { error: "The file could not be saved. Try again." },
+      { status: 500 },
+    );
+  }
 
-  const saved = { name: displayName, size: file.size, stored: relative };
+  const saved = { name: displayName, size: file.size, stored: relative, driveFileId };
   const nextFiles = [...currentFiles.filter((item) => item.stored !== relative), saved];
   await writeTaskFiles(attempt.id, task.id, nextFiles);
 
   return NextResponse.json({
-    file: saved,
-    files: nextFiles,
+    file: publicUpload(saved),
+    files: nextFiles.map(publicUpload),
   });
 }

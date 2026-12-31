@@ -1,9 +1,12 @@
-import { readFile } from "fs/promises";
-import path from "path";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getStaffSession } from "@/lib/auth";
 import { can } from "@/lib/permissions";
+import {
+  attachmentDisposition,
+  loadCandidateUploadBytes,
+  parseStoredUploads,
+} from "@/lib/candidate-uploads";
 
 export async function GET(request: Request) {
   const staff = await getStaffSession();
@@ -15,7 +18,7 @@ export async function GET(request: Request) {
   if (parts.length !== 3 || parts.some((part) => part.includes(".."))) {
     return NextResponse.json({ error: "Invalid file." }, { status: 400 });
   }
-  const [attemptId] = parts;
+  const [attemptId, taskId] = parts;
   const attempt = await prisma.attempt.findUnique({
     where: { id: attemptId },
     select: { id: true },
@@ -23,17 +26,26 @@ export async function GET(request: Request) {
   if (!attempt) {
     return NextResponse.json({ error: "Not found." }, { status: 404 });
   }
-  const disk = path.join(process.cwd(), "uploads", "candidate", ...parts);
-  try {
-    const data = await readFile(disk);
-    const downloadName = parts[2].replace(/^\d+-/, "").replace(/"/g, "");
-    return new NextResponse(new Uint8Array(data), {
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "Content-Disposition": `attachment; filename="${downloadName}"`,
-      },
-    });
-  } catch {
+  const response = await prisma.response.findUnique({
+    where: { attemptId_taskId: { attemptId, taskId } },
+    select: { contentJson: true },
+  });
+  const recorded = parseStoredUploads(response?.contentJson).find((file) => file.stored === stored);
+  const downloadName = (recorded?.name || parts[2].replace(/^\d+-/, "")).replace(/"/g, "");
+  const data = await loadCandidateUploadBytes(
+    recorded ?? {
+      name: downloadName,
+      size: 0,
+      stored,
+    },
+  );
+  if (!data) {
     return NextResponse.json({ error: "File not found." }, { status: 404 });
   }
+  return new NextResponse(new Uint8Array(data), {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": attachmentDisposition(downloadName),
+    },
+  });
 }

@@ -228,6 +228,8 @@ pm2 restart transform-assessment
 
 `prisma db push` adds any new database columns. It keeps existing candidates and assessments. Do not run `npm run db:reset`.
 
+Keep the `uploads` folder. Candidate zips and documents are also copied to OneDrive **CAT Files**. `git pull` does not remove the `uploads` folder. Do not delete the project folder and clone again, or files that exist only on the server disk are lost. To keep uploads outside the project folder, set `UPLOADS_DIR` in `.env`, for example `UPLOADS_DIR="/var/lib/transform-assessment/uploads"`.
+
 Do this for the app you changed. Do not restart the other apps unless you meant to.
 
 ## Before you say it is done
